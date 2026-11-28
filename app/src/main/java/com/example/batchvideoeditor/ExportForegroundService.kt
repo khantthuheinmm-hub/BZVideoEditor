@@ -30,6 +30,10 @@ class ExportForegroundService : Service() {
         const val EXTRA_LOGO_POSITION = "logo_position"
         const val EXTRA_LOGO_SCALE = "logo_scale"
 
+        const val EXTRA_INTRO_OUTRO_PHOTO_URI = "intro_outro_photo_uri"
+        const val EXTRA_INTRO_OUTRO_POSITION = "intro_outro_position"
+        const val EXTRA_INTRO_OUTRO_DURATION = "intro_outro_duration"
+
         const val EXTRA_TICKER_ENABLED = "ticker_enabled"
         const val EXTRA_TICKER_TEXT = "ticker_text"
         const val EXTRA_TICKER_DIRECTION = "ticker_direction"
@@ -153,6 +157,18 @@ class ExportForegroundService : Service() {
             logoScalePercent = intent.getFloatExtra(
                 EXTRA_LOGO_SCALE,
                 12f
+            ),
+
+            introOutroPhotoUri = getUri(
+                intent,
+                EXTRA_INTRO_OUTRO_PHOTO_URI
+            ),
+            introOutroPosition = intent.getStringExtra(
+                EXTRA_INTRO_OUTRO_POSITION
+            ) ?: "Off",
+            introOutroDurationSeconds = intent.getIntExtra(
+                EXTRA_INTRO_OUTRO_DURATION,
+                5
             ),
 
             tickerEnabled = intent.getBooleanExtra(
