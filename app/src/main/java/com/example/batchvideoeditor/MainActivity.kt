@@ -225,8 +225,29 @@ fun EditorApp() {
     }
 
     val videoPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
+    ActivityResultContracts.PickMultipleVisualMedia(100)
+) { uris ->
+    if (!isExporting) {
+        val limited = uris.take(100)
+
+        limited.forEach { uri ->
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {
+            }
+        }
+
+        selectedVideos = limited
+        status = if (limited.isEmpty()) {
+            "No videos selected."
+        } else {
+            "${limited.size} video(s) selected."
+        }
+    }
+} { uris ->
         if (!isExporting) {
             val limited = uris.take(100)
 
