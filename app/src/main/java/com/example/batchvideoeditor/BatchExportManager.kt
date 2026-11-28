@@ -4,6 +4,13 @@ package com.example.batchvideoeditor
 
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -31,6 +38,8 @@ import java.io.FileInputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.max
+import kotlin.math.min
 
 class BatchExportManager(
     context: Context,
@@ -89,7 +98,9 @@ class BatchExportManager(
     private var failedCount = 0
     private var cancelled = false
     private var finished = false
+
     private var currentOutput: File? = null
+    private var normalizedPhotoFile: File? = null
 
     fun start(videoUris: List<Uri>) {
         if (finished || transformer != null || videoUris.isEmpty()) {
@@ -125,6 +136,9 @@ class BatchExportManager(
         currentOutput?.delete()
         currentOutput = null
 
+        normalizedPhotoFile?.delete()
+        normalizedPhotoFile = null
+
         finishBatch()
     }
 
@@ -154,19 +168,235 @@ class BatchExportManager(
         return details.joinToString(" <- ").take(1800)
     }
 
-    private fun createIntroOutroPhotoItem(
+    /**
+     * Reads the source video's actual dimensions.
+     * Rotation metadata is also considered.
+     */
+    private fun getVideoDimensions(videoUri: Uri): Pair<Int, Int> {
+        val retriever = MediaMetadataRetriever()
+
+        try {
+            retriever.setDataSource(appContext, videoUri)
+
+            val width = retriever.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH
+            )?.toIntOrNull() ?: 0
+
+            val height = retriever.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT
+            )?.toIntOrNull() ?: 0
+
+            val rotation = retriever.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION
+            )?.toIntOrNull() ?: 0
+
+            if (width <= 0 || height <= 0) {
+                throw IllegalStateException(
+                    "Could not read the original video resolution."
+                )
+            }
+
+            return if (
+                rotation == 90 || rotation == 270 ||
+                rotation == -90 || rotation == -270
+            ) {
+                Pair(height, width)
+            } else {
+                Pair(width, height)
+            }
+
+        } finally {
+            retriever.release()
+        }
+    }
+
+    /**
+     * Decodes the selected photo at a reasonable sample size,
+     * then fits it into the source video's dimensions.
+     *
+     * The photo keeps its original aspect ratio.
+     * Empty areas are filled with black instead of stretching
+     * or cropping the photo.
+     */
+    private fun createResolutionMatchedPhoto(
+        videoUri: Uri,
         photoUri: Uri,
+        index: Int
+    ): File {
+
+        val (targetWidth, targetHeight) =
+            getVideoDimensions(videoUri)
+
+        val bounds = BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
+        }
+
+        resolver.openInputStream(photoUri).use { input ->
+            if (input == null) {
+                throw IllegalStateException(
+                    "Could not open the selected photo."
+                )
+            }
+
+            BitmapFactory.decodeStream(
+                input,
+                null,
+                bounds
+            )
+        }
+
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            throw IllegalStateException(
+                "The selected photo could not be decoded."
+            )
+        }
+
+        val sampleOptions = BitmapFactory.Options().apply {
+            inSampleSize = calculateInSampleSize(
+                bounds.outWidth,
+                bounds.outHeight,
+                targetWidth,
+                targetHeight
+            )
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+
+        val decodedBitmap = resolver.openInputStream(photoUri).use {
+            if (it == null) {
+                throw IllegalStateException(
+                    "Could not read the selected photo."
+                )
+            }
+
+            BitmapFactory.decodeStream(
+                it,
+                null,
+                sampleOptions
+            )
+        } ?: throw IllegalStateException(
+            "Could not decode the selected photo."
+        )
+
+        var outputBitmap: Bitmap? = null
+        var outputFile: File? = null
+
+        try {
+            outputBitmap = Bitmap.createBitmap(
+                targetWidth,
+                targetHeight,
+                Bitmap.Config.ARGB_8888
+            )
+
+            val canvas = Canvas(outputBitmap)
+
+            canvas.drawColor(Color.BLACK)
+
+            val scale = min(
+                targetWidth.toFloat() / decodedBitmap.width,
+                targetHeight.toFloat() / decodedBitmap.height
+            )
+
+            val drawWidth = decodedBitmap.width * scale
+            val drawHeight = decodedBitmap.height * scale
+
+            val left = (targetWidth - drawWidth) / 2f
+            val top = (targetHeight - drawHeight) / 2f
+
+            val destination = RectF(
+                left,
+                top,
+                left + drawWidth,
+                top + drawHeight
+            )
+
+            val paint = Paint(
+                Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
+            )
+
+            canvas.drawBitmap(
+                decodedBitmap,
+                null,
+                destination,
+                paint
+            )
+
+            outputFile = File.createTempFile(
+                "bz_intro_outro_${index}_",
+                ".jpg",
+                appContext.cacheDir
+            )
+
+            val saved = outputFile.outputStream().use { stream ->
+                outputBitmap.compress(
+                    Bitmap.CompressFormat.JPEG,
+                    95,
+                    stream
+                )
+            }
+
+            if (!saved || outputFile.length() <= 0L) {
+                throw IllegalStateException(
+                    "Could not create the resolution-matched photo."
+                )
+            }
+
+            return outputFile
+
+        } catch (error: Exception) {
+            outputFile?.delete()
+            throw error
+
+        } finally {
+            decodedBitmap.recycle()
+            outputBitmap?.recycle()
+        }
+    }
+
+    private fun calculateInSampleSize(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        targetWidth: Int,
+        targetHeight: Int
+    ): Int {
+
+        var sampleSize = 1
+
+        val halfWidth = sourceWidth / 2
+        val halfHeight = sourceHeight / 2
+
+        while (
+            halfWidth / sampleSize >= targetWidth &&
+            halfHeight / sampleSize >= targetHeight
+        ) {
+            sampleSize *= 2
+        }
+
+        return sampleSize.coerceAtLeast(1)
+    }
+
+    private fun createIntroOutroPhotoItem(
+        photoFile: File,
         durationMs: Long
     ): EditedMediaItem {
 
         val imageMediaItem = MediaItem.Builder()
-            .setUri(photoUri)
+            .setUri(Uri.fromFile(photoFile))
             .setImageDurationMs(durationMs)
             .build()
 
         return EditedMediaItem.Builder(imageMediaItem)
             .setFrameRate(30)
             .build()
+    }
+
+    private fun cleanupNormalizedPhoto() {
+        normalizedPhotoFile?.let {
+            if (it.exists()) {
+                it.delete()
+            }
+        }
+
+        normalizedPhotoFile = null
     }
 
     private fun exportNext() {
@@ -206,6 +436,8 @@ class BatchExportManager(
 
                 activeOverlayFactory?.close()
                 activeOverlayFactory = null
+
+                cleanupNormalizedPhoto()
 
                 scope.launch {
                     try {
@@ -274,6 +506,8 @@ class BatchExportManager(
                 activeOverlayFactory?.close()
                 activeOverlayFactory = null
 
+                cleanupNormalizedPhoto()
+
                 output.delete()
 
                 if (currentOutput == output) {
@@ -307,7 +541,7 @@ class BatchExportManager(
                 overlayConfig
             )
 
-            // Existing video with logo, scrolling text and watermark.
+            // Original video with logo, scrolling text and watermark.
             val editedItem = EditedMediaItem.Builder(
                 MediaItem.fromUri(source)
             )
@@ -330,7 +564,7 @@ class BatchExportManager(
 
             if (!useIntroOutro) {
 
-                // Original export method when intro/outro is disabled.
+                // Keep the original export path when disabled.
                 newTransformer.start(
                     editedItem,
                     output.absolutePath
@@ -342,32 +576,39 @@ class BatchExportManager(
                     overlayConfig.introOutroDurationSeconds
                         .coerceIn(1, 15) * 1000L
 
+                // Match the photo to THIS video's resolution.
+                val matchedPhoto = createResolutionMatchedPhoto(
+                    source,
+                    photoUri!!,
+                    index
+                )
+
+                normalizedPhotoFile = matchedPhoto
+
                 val sequenceItems = mutableListOf<EditedMediaItem>()
 
-                // Add photo at the beginning.
                 if (
                     photoPosition == "Start" ||
                     photoPosition == "Both"
                 ) {
                     sequenceItems.add(
                         createIntroOutroPhotoItem(
-                            photoUri!!,
+                            matchedPhoto,
                             durationMs
                         )
                     )
                 }
 
-                // Add the original video with its overlays.
+                // Original video remains in the middle.
                 sequenceItems.add(editedItem)
 
-                // Add photo at the end.
                 if (
                     photoPosition == "End" ||
                     photoPosition == "Both"
                 ) {
                     sequenceItems.add(
                         createIntroOutroPhotoItem(
-                            photoUri!!,
+                            matchedPhoto,
                             durationMs
                         )
                     )
@@ -405,6 +646,8 @@ class BatchExportManager(
 
             activeOverlayFactory?.close()
             activeOverlayFactory = null
+
+            cleanupNormalizedPhoto()
 
             output.delete()
             currentOutput = null
@@ -594,6 +837,8 @@ class BatchExportManager(
         activeOverlayFactory?.close()
         activeOverlayFactory = null
 
+        cleanupNormalizedPhoto()
+
         currentOutput?.delete()
         currentOutput = null
 
@@ -615,6 +860,8 @@ class BatchExportManager(
 
         activeOverlayFactory?.close()
         activeOverlayFactory = null
+
+        cleanupNormalizedPhoto()
 
         scope.cancel()
 
