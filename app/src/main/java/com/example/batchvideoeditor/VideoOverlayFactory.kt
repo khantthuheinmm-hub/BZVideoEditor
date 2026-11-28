@@ -18,8 +18,8 @@ import android.text.style.BackgroundColorSpan
 import android.text.style.CharacterStyle
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
-import androidx.media3.common.OverlaySettings
 import androidx.media3.effect.OverlayEffect
+import androidx.media3.effect.OverlaySettings
 import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.effect.TextOverlay
 import androidx.media3.effect.TextureOverlay
@@ -123,13 +123,6 @@ class VideoOverlayFactory private constructor(
                     val logoWidthPercent =
                         config.logoScalePercent
                             .coerceIn(3f, 30f) / 100f
-
-                    /*
-                     * Use the same X/Y scale.
-                     *
-                     * This preserves the original aspect ratio
-                     * of the logo image instead of stretching it.
-                     */
 
                     val logoScale =
                         (logoWidthPercent * 1.5f)
@@ -240,6 +233,8 @@ class VideoOverlayFactory private constructor(
                         text = config.watermarkText,
                         sizePx = watermarkSize,
                         color = Color.WHITE,
+
+                        // Transparent background
                         backgroundColor = Color.TRANSPARENT,
 
                         position = "Center",
@@ -303,11 +298,7 @@ class VideoOverlayFactory private constructor(
                     return null
                 }
 
-                /*
-                 * Limit very large logo images to avoid
-                 * excessive memory and GPU texture usage.
-                 */
-
+                // Limit large images to reduce memory usage.
                 var sampleSize = 1
 
                 while (
@@ -326,7 +317,6 @@ class VideoOverlayFactory private constructor(
                 context.contentResolver
                     .openInputStream(uri)
                     ?.use { input ->
-
                         BitmapFactory.decodeStream(
                             input,
                             null,
@@ -401,7 +391,6 @@ private class OutlineCharacterStyle(
     override fun updateDrawState(
         textPaint: TextPaint
     ) {
-
         textPaint.style = Paint.Style.STROKE
         textPaint.strokeWidth = strokeWidth
         textPaint.color = strokeColor
@@ -454,10 +443,9 @@ private class MovingTextOverlay(
         isAntiAlias = true
     }
 
-    /*
-     * Measure the complete text width.
-     * Layout.getDesiredWidth supports complex text layout.
-     */
+    // ---------------------------------------------------------
+    // MEASURE COMPLETE TEXT WIDTH
+    // ---------------------------------------------------------
 
     private val measuredTextWidth: Float by lazy {
 
@@ -475,35 +463,53 @@ private class MovingTextOverlay(
         }
     }
 
+    // ---------------------------------------------------------
+    // ACTUAL TEXT SCALING
+    // ---------------------------------------------------------
+
     /*
-     * Keep long text from exceeding the video width.
-     * The calculated width is limited to 90% of the frame.
+     * Important:
+     *
+     * Previously the measured width was limited only for
+     * position calculation. The actual text was not scaled.
+     *
+     * That caused long text to be cut off.
+     *
+     * Now the real overlay is scaled using setScale().
      */
 
+    private val textScale: Float
+        get() {
+
+            val maximumTextWidth =
+                safeWidth * 0.90f
+
+            return min(
+                1f,
+                maximumTextWidth /
+                    measuredTextWidth
+            ).coerceAtLeast(0.01f)
+        }
+
     private val effectiveTextWidth: Float
-        get() = min(
-            measuredTextWidth,
-            safeWidth * 0.90f
-        )
+        get() =
+            measuredTextWidth * textScale
+
+    // ---------------------------------------------------------
+    // TEXT BOUNDS
+    // ---------------------------------------------------------
 
     private val horizontalHalfWidth: Float
         get() = (
-            effectiveTextWidth / safeWidth.toFloat()
+            effectiveTextWidth /
+                safeWidth.toFloat()
         ).coerceIn(0f, 0.90f) / 2f
-
-    /*
-     * Estimate the text height including outline padding.
-     */
 
     private val verticalHalfHeight: Float
         get() = (
-            (sizePx * 1.45f) / safeHeight.toFloat()
+            (sizePx * 1.45f * textScale) /
+                safeHeight.toFloat()
         ).coerceIn(0f, 0.90f) / 2f
-
-    /*
-     * Safe movement area.
-     * The entire text stays inside the video frame.
-     */
 
     private val horizontalLimit: Float
         get() = (
@@ -564,6 +570,7 @@ private class MovingTextOverlay(
                 Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
             )
 
+            // Add a background only when explicitly requested.
             if (
                 backgroundColor != Color.TRANSPARENT
             ) {
@@ -644,13 +651,6 @@ private class MovingTextOverlay(
                     val progress = (
                         localTime / travel
                     ).toFloat().coerceIn(0f, 1f)
-
-                    /*
-                     * Move the complete text across
-                     * the available safe area.
-                     *
-                     * Anchor remains within [-1, 1].
-                     */
 
                     if (
                         direction == "Left to right"
@@ -800,11 +800,7 @@ private class MovingTextOverlay(
             }
         }
 
-        /*
-         * Final safety clamp.
-         * Never send an out-of-range frame anchor.
-         */
-
+        // Keep anchors inside valid normalized coordinates.
         x = x.coerceIn(-1f, 1f)
         y = y.coerceIn(-1f, 1f)
 
@@ -816,6 +812,10 @@ private class MovingTextOverlay(
             .setOverlayFrameAnchor(
                 0f,
                 0f
+            )
+            .setScale(
+                textScale,
+                textScale
             )
             .setAlphaScale(
                 visibleAlpha.coerceIn(0f, 1f)
