@@ -19,7 +19,6 @@ import android.text.style.CharacterStyle
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
 import androidx.media3.common.OverlaySettings
-import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.effect.TextOverlay
@@ -27,11 +26,9 @@ import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Effects
 import java.io.Closeable
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.sin
 
 data class VideoOverlayConfig(
@@ -90,13 +87,6 @@ class VideoOverlayFactory private constructor(
 
     companion object {
 
-        /**
-         * videoWidth / videoHeight must be the actual
-         * displayed dimensions of the source video.
-         *
-         * Defaults are only for backward compatibility.
-         * BatchExportManager should pass real dimensions.
-         */
         fun create(
             context: Context,
             config: VideoOverlayConfig,
@@ -117,45 +107,25 @@ class VideoOverlayFactory private constructor(
             // LOGO
             // -------------------------------------------------
 
-            if (
-                config.logoEnabled &&
-                config.logoUri != null
-            ) {
+            if (config.logoEnabled && config.logoUri != null) {
 
-                val bitmap = decodeLogo(
-                    context,
-                    config.logoUri
-                )
+                val bitmap = decodeLogo(context, config.logoUri)
 
                 if (bitmap != null) {
-
                     bitmaps += bitmap
 
-                    val anchors = anchorFor(
-                        config.logoPosition
-                    )
-
-                    /*
-                     * Logo size is based on video frame width.
-                     * Keep the original image aspect ratio.
-                     *
-                     * The scale is normalized against the
-                     * video frame instead of device screen DPI.
-                     */
+                    val anchors = anchorFor(config.logoPosition)
 
                     val logoWidthPercent =
-                        config.logoScalePercent
-                            .coerceIn(3f, 30f) / 100f
+                        config.logoScalePercent.coerceIn(3f, 30f) / 100f
 
                     val logoAspect =
-                        bitmap.width.toFloat() /
-                            bitmap.height.toFloat()
+                        bitmap.width.toFloat() / bitmap.height.toFloat()
 
                     val logoFrameAspect =
                         logoAspect / frameAspect
 
-                    val baseScale =
-                        logoWidthPercent * 1.5f
+                    val baseScale = logoWidthPercent * 1.5f
 
                     val scaleX = baseScale
 
@@ -165,27 +135,24 @@ class VideoOverlayFactory private constructor(
                         baseScale
                     }
 
-                    val settings =
-                        StaticOverlaySettings.Builder()
-                            .setBackgroundFrameAnchor(
-                                anchors[0],
-                                anchors[1]
-                            )
-                            .setOverlayFrameAnchor(
-                                anchors[2],
-                                anchors[3]
-                            )
-                            .setScale(
-                                scaleX,
-                                scaleY
-                            )
-                            .build()
+                    val settings = StaticOverlaySettings.Builder()
+                        .setBackgroundFrameAnchor(
+                            anchors[0],
+                            anchors[1]
+                        )
+                        .setOverlayFrameAnchor(
+                            anchors[2],
+                            anchors[3]
+                        )
+                        .setScale(scaleX, scaleY)
+                        .build()
 
                     overlays +=
-                        BitmapOverlay.createStaticBitmapOverlay(
-                            bitmap,
-                            settings
-                        )
+                        androidx.media3.effect.BitmapOverlay
+                            .createStaticBitmapOverlay(
+                                bitmap,
+                                settings
+                            )
                 }
             }
 
@@ -197,13 +164,6 @@ class VideoOverlayFactory private constructor(
                 config.tickerEnabled &&
                 config.tickerText.isNotBlank()
             ) {
-
-                /*
-                 * Scrolling text size is proportional to
-                 * video height.
-                 *
-                 * 4% of 1080p = approximately 43 pixels.
-                 */
 
                 val tickerSize = (
                     frameHeight * 0.04f
@@ -220,21 +180,18 @@ class VideoOverlayFactory private constructor(
                     position = config.tickerPosition,
                     mode = "Ticker",
                     direction = config.tickerDirection,
-                    travelSeconds =
-                        config.tickerRepeatSeconds.coerceIn(
-                            2f,
-                            300f
-                        ),
-                    repeatCount =
-                        config.tickerRepeatCount.coerceIn(
-                            0,
-                            100
-                        ),
-                    intervalSeconds =
-                        config.tickerIntervalSeconds.coerceIn(
-                            0f,
-                            60f
-                        ),
+                    travelSeconds = config.tickerRepeatSeconds.coerceIn(
+                        2f,
+                        300f
+                    ),
+                    repeatCount = config.tickerRepeatCount.coerceIn(
+                        0,
+                        100
+                    ),
+                    intervalSeconds = config.tickerIntervalSeconds.coerceIn(
+                        0f,
+                        60f
+                    ),
                     alpha = 1f,
                     outline = config.tickerStyle == "Outline",
                     fixedPosition = "Center",
@@ -244,22 +201,13 @@ class VideoOverlayFactory private constructor(
             }
 
             // -------------------------------------------------
-            // TRANSPARENT WATERMARK
+            // WATERMARK
             // -------------------------------------------------
 
             if (
                 config.watermarkEnabled &&
                 config.watermarkText.isNotBlank()
             ) {
-
-                /*
-                 * Watermark text size is based on video height.
-                 *
-                 * Example:
-                 * 1080p video, 5% = 54px.
-                 * 720p video, 5% = 36px.
-                 * 4K video, 5% = 108px.
-                 */
 
                 val watermarkSize = (
                     frameHeight *
@@ -277,17 +225,15 @@ class VideoOverlayFactory private constructor(
                     position = "Center",
                     mode = config.watermarkMotion,
                     direction = "Right to left",
-                    travelSeconds =
-                        config.watermarkRepeatSeconds.coerceIn(
-                            1f,
-                            120f
-                        ),
+                    travelSeconds = config.watermarkRepeatSeconds.coerceIn(
+                        1f,
+                        120f
+                    ),
                     repeatCount = 0,
                     intervalSeconds = 0f,
                     alpha = 0.78f,
                     outline = true,
-                    fixedPosition =
-                        config.watermarkFixedPosition,
+                    fixedPosition = config.watermarkFixedPosition,
                     videoWidth = frameWidth,
                     videoHeight = frameHeight
                 )
@@ -299,17 +245,11 @@ class VideoOverlayFactory private constructor(
             )
         }
 
-        // -----------------------------------------------------
-        // LOGO DECODER
-        // -----------------------------------------------------
-
         private fun decodeLogo(
             context: Context,
             uri: Uri
         ): Bitmap? {
-
             return try {
-
                 val options = BitmapFactory.Options().apply {
                     inPreferredConfig = Bitmap.Config.ARGB_8888
                     inScaled = false
@@ -318,58 +258,25 @@ class VideoOverlayFactory private constructor(
                 context.contentResolver
                     .openInputStream(uri)
                     ?.use { input ->
-
                         BitmapFactory.decodeStream(
                             input,
                             null,
                             options
                         )
                     }
-
             } catch (_: Exception) {
                 null
             }
         }
 
-        // -----------------------------------------------------
-        // LOGO POSITION
-        // -----------------------------------------------------
-
-        private fun anchorFor(
-            position: String
-        ): FloatArray {
-
+        private fun anchorFor(position: String): FloatArray {
             return when (position) {
-
-                "Top left" -> floatArrayOf(
-                    -0.88f, 0.88f,
-                    -1f, 1f
-                )
-
-                "Top right" -> floatArrayOf(
-                    0.88f, 0.88f,
-                    1f, 1f
-                )
-
-                "Bottom left" -> floatArrayOf(
-                    -0.88f, -0.88f,
-                    -1f, -1f
-                )
-
-                "Bottom right" -> floatArrayOf(
-                    0.88f, -0.88f,
-                    1f, -1f
-                )
-
-                "Center" -> floatArrayOf(
-                    0f, 0f,
-                    0f, 0f
-                )
-
-                else -> floatArrayOf(
-                    0.88f, 0.88f,
-                    1f, 1f
-                )
+                "Top left" -> floatArrayOf(-0.88f, 0.88f, -1f, 1f)
+                "Top right" -> floatArrayOf(0.88f, 0.88f, 1f, 1f)
+                "Bottom left" -> floatArrayOf(-0.88f, -0.88f, -1f, -1f)
+                "Bottom right" -> floatArrayOf(0.88f, -0.88f, 1f, -1f)
+                "Center" -> floatArrayOf(0f, 0f, 0f, 0f)
+                else -> floatArrayOf(0.88f, 0.88f, 1f, 1f)
             }
         }
     }
@@ -384,10 +291,7 @@ private class OutlineCharacterStyle(
     private val strokeWidth: Float
 ) : CharacterStyle() {
 
-    override fun updateDrawState(
-        textPaint: TextPaint
-    ) {
-
+    override fun updateDrawState(textPaint: TextPaint) {
         textPaint.style = Paint.Style.STROKE
         textPaint.strokeWidth = strokeWidth
         textPaint.color = strokeColor
@@ -418,46 +322,31 @@ private class MovingTextOverlay(
     private val videoHeight: Int
 ) : TextOverlay() {
 
-    private val safeWidth =
-        videoWidth.coerceAtLeast(1)
-
-    private val safeHeight =
-        videoHeight.coerceAtLeast(1)
+    private val safeWidth = videoWidth.coerceAtLeast(1)
+    private val safeHeight = videoHeight.coerceAtLeast(1)
 
     private val textPaint = TextPaint(
-        Paint.ANTI_ALIAS_FLAG or
-            Paint.SUBPIXEL_TEXT_FLAG
+        Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG
     ).apply {
-
         textSize = sizePx.toFloat()
         typeface = Typeface.create(
             Typeface.DEFAULT,
             Typeface.BOLD
         )
-
         isSubpixelText = true
         isAntiAlias = true
     }
 
     /*
-     * Android Layout.getDesiredWidth is used instead of
-     * a simple Paint.measureText call.
-     *
-     * This gives better width estimation for complex scripts
-     * including Myanmar combining characters.
+     * Measure the full text width, including complex Myanmar text.
      */
-
     private val measuredTextWidth: Float by lazy {
-
         try {
-
             Layout.getDesiredWidth(
                 text,
                 textPaint
             ).coerceAtLeast(sizePx.toFloat())
-
         } catch (_: Exception) {
-
             textPaint.measureText(text)
                 .coerceAtLeast(sizePx.toFloat())
         }
@@ -465,9 +354,8 @@ private class MovingTextOverlay(
 
     private val textHalfWidth: Float
         get() = (
-            measuredTextWidth /
-                safeWidth.toFloat()
-        ).coerceIn(0.01f, 1.5f) / 2f
+            measuredTextWidth / safeWidth.toFloat()
+        ).coerceIn(0.01f, 4f) / 2f
 
     override fun getText(
         presentationTimeUs: Long
@@ -477,23 +365,14 @@ private class MovingTextOverlay(
 
         if (result.isNotEmpty()) {
 
-            /*
-             * false means the size is in actual pixels,
-             * not density-independent pixels.
-             */
-
             result.setSpan(
-                AbsoluteSizeSpan(
-                    sizePx,
-                    false
-                ),
+                AbsoluteSizeSpan(sizePx, false),
                 0,
                 result.length,
                 Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
             )
 
             if (outline) {
-
                 result.setSpan(
                     OutlineCharacterStyle(
                         color,
@@ -503,23 +382,14 @@ private class MovingTextOverlay(
                     result.length,
                     Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
                 )
-
-                result.setSpan(
-                    ForegroundColorSpan(color),
-                    0,
-                    result.length,
-                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
-                )
-
-            } else {
-
-                result.setSpan(
-                    ForegroundColorSpan(color),
-                    0,
-                    result.length,
-                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
-                )
             }
+
+            result.setSpan(
+                ForegroundColorSpan(color),
+                0,
+                result.length,
+                Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
 
             result.setSpan(
                 StyleSpan(Typeface.BOLD),
@@ -528,14 +398,9 @@ private class MovingTextOverlay(
                 Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
             )
 
-            if (
-                backgroundColor != Color.TRANSPARENT
-            ) {
-
+            if (backgroundColor != Color.TRANSPARENT) {
                 result.setSpan(
-                    BackgroundColorSpan(
-                        backgroundColor
-                    ),
+                    BackgroundColorSpan(backgroundColor),
                     0,
                     result.length,
                     Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
@@ -555,8 +420,7 @@ private class MovingTextOverlay(
     ): OverlaySettings {
 
         val seconds =
-            presentationTimeUs.coerceAtLeast(0L) /
-                1_000_000.0
+            presentationTimeUs.coerceAtLeast(0L) / 1_000_000.0
 
         val halfWidth = textHalfWidth
 
@@ -568,18 +432,12 @@ private class MovingTextOverlay(
 
         var x = 0f
         var y = 0f
-
         var overlayAnchorX = 0f
         var visibleAlpha = alpha
 
         when (mode) {
 
-            // -------------------------------------------------
-            // SCROLLING TEXT
-            // -------------------------------------------------
-
             "Ticker" -> {
-
                 val travel = travelSeconds
                     .coerceAtLeast(0.5f)
                     .toDouble()
@@ -588,8 +446,7 @@ private class MovingTextOverlay(
                     .coerceAtLeast(0f)
                     .toDouble()
 
-                val cycleDuration =
-                    travel + interval
+                val cycleDuration = travel + interval
 
                 val cycleIndex = floor(
                     seconds / cycleDuration
@@ -602,80 +459,43 @@ private class MovingTextOverlay(
                     repeatCount > 0 &&
                         cycleIndex >= repeatCount
 
-                if (
-                    finished ||
-                    localTime >= travel
-                ) {
-
+                if (finished || localTime >= travel) {
                     visibleAlpha = 0f
-
                 } else {
-
                     val progress = (
                         localTime / travel
                     ).toFloat().coerceIn(0f, 1f)
 
                     /*
-                     * Move the complete text from outside
-                     * one edge to outside the opposite edge.
-                     *
-                     * The overlay anchor is changed together
-                     * with the frame position so long text
-                     * is not cut off at the edges.
+                     * Use the full measured text width.
+                     * The anchor keeps the leading edge visible
+                     * while the complete text enters and exits.
                      */
-
-                    if (
-                        direction == "Left to right"
-                    ) {
-
+                    if (direction == "Left to right") {
                         x = -1f - halfWidth +
                             progress * (2f + halfWidth * 2f)
-
                         overlayAnchorX = 1f
-
                     } else {
-
                         x = 1f + halfWidth -
                             progress * (2f + halfWidth * 2f)
-
                         overlayAnchorX = -1f
                     }
 
                     y = when (position) {
-
                         "Top" -> 0.78f
-
                         "Bottom" -> -0.78f
-
                         else -> 0f
                     }
                 }
             }
 
-            // -------------------------------------------------
-            // FIXED POSITION
-            // -------------------------------------------------
-
             "Fixed" -> {
-
-                val point = fixedAnchor(
-                    fixedPosition
-                )
-
-                x = point[0].coerceIn(
-                    -horizontalLimit,
-                    horizontalLimit
-                )
-
+                val point = fixedAnchor(fixedPosition)
+                x = point[0].coerceIn(-horizontalLimit, horizontalLimit)
                 y = point[1]
             }
 
-            // -------------------------------------------------
-            // CORNER TO CORNER
-            // -------------------------------------------------
-
             "Corner to Corner" -> {
-
                 val step = travelSeconds
                     .coerceAtLeast(0.5f)
                     .toDouble()
@@ -683,82 +503,49 @@ private class MovingTextOverlay(
                 val cornerIndex =
                     floor(seconds / step).toInt() % 4
 
-                val point = cornerAnchor(
-                    cornerIndex
-                )
+                val point = cornerAnchor(cornerIndex)
 
-                x = (
-                    point[0] * horizontalLimit
-                )
-
-                y = (
-                    point[1] * verticalLimit
-                )
+                x = point[0] * horizontalLimit
+                y = point[1] * verticalLimit
             }
 
-            // -------------------------------------------------
-            // HORIZONTAL
-            // -------------------------------------------------
-
             "Horizontal" -> {
-
                 val cycle = (
                     seconds /
                         travelSeconds.coerceAtLeast(0.5f)
                 ) % 1.0
 
-                val wave = sin(
-                    cycle * 2.0 * PI
-                ).toFloat()
+                val wave = sin(cycle * 2.0 * PI).toFloat()
 
                 x = wave * horizontalLimit
                 y = 0f
             }
 
-            // -------------------------------------------------
-            // VERTICAL
-            // -------------------------------------------------
-
             "Vertical" -> {
-
                 val cycle = (
                     seconds /
                         travelSeconds.coerceAtLeast(0.5f)
                 ) % 1.0
 
-                val wave = sin(
-                    cycle * 2.0 * PI
-                ).toFloat()
+                val wave = sin(cycle * 2.0 * PI).toFloat()
 
                 x = 0f
                 y = wave * verticalLimit
             }
 
-            // -------------------------------------------------
-            // DIAGONAL
-            // -------------------------------------------------
-
             "Diagonal" -> {
-
                 val cycle = (
                     seconds /
                         travelSeconds.coerceAtLeast(0.5f)
                 ) % 1.0
 
-                val wave = sin(
-                    cycle * 2.0 * PI
-                ).toFloat()
+                val wave = sin(cycle * 2.0 * PI).toFloat()
 
                 x = wave * horizontalLimit
                 y = -wave * verticalLimit
             }
 
-            // -------------------------------------------------
-            // DEFAULT BOUNCE
-            // -------------------------------------------------
-
             else -> {
-
                 val cycle = (
                     seconds /
                         travelSeconds.coerceAtLeast(0.5f)
@@ -791,70 +578,25 @@ private class MovingTextOverlay(
             .build()
     }
 
-    // ---------------------------------------------------------
-    // FIXED POSITIONS
-    // ---------------------------------------------------------
-
-    private fun fixedAnchor(
-        position: String
-    ): FloatArray {
-
+    private fun fixedAnchor(position: String): FloatArray {
         return when (position) {
-
-            "Top left" -> floatArrayOf(
-                -0.82f, 0.78f
-            )
-
-            "Top center" -> floatArrayOf(
-                0f, 0.78f
-            )
-
-            "Top right" -> floatArrayOf(
-                0.82f, 0.78f
-            )
-
-            "Middle left" -> floatArrayOf(
-                -0.82f, 0f
-            )
-
-            "Middle right" -> floatArrayOf(
-                0.82f, 0f
-            )
-
-            "Bottom left" -> floatArrayOf(
-                -0.82f, -0.78f
-            )
-
-            "Bottom center" -> floatArrayOf(
-                0f, -0.78f
-            )
-
-            "Bottom right" -> floatArrayOf(
-                0.82f, -0.78f
-            )
-
-            else -> floatArrayOf(
-                0f, 0f
-            )
+            "Top left" -> floatArrayOf(-0.82f, 0.78f)
+            "Top center" -> floatArrayOf(0f, 0.78f)
+            "Top right" -> floatArrayOf(0.82f, 0.78f)
+            "Middle left" -> floatArrayOf(-0.82f, 0f)
+            "Middle right" -> floatArrayOf(0.82f, 0f)
+            "Bottom left" -> floatArrayOf(-0.82f, -0.78f)
+            "Bottom center" -> floatArrayOf(0f, -0.78f)
+            "Bottom right" -> floatArrayOf(0.82f, -0.78f)
+            else -> floatArrayOf(0f, 0f)
         }
     }
 
-    // ---------------------------------------------------------
-    // CORNER POSITIONS
-    // ---------------------------------------------------------
-
-    private fun cornerAnchor(
-        index: Int
-    ): FloatArray {
-
+    private fun cornerAnchor(index: Int): FloatArray {
         return when (index) {
-
             0 -> floatArrayOf(-1f, 1f)
-
             1 -> floatArrayOf(1f, 1f)
-
             2 -> floatArrayOf(1f, -1f)
-
             else -> floatArrayOf(-1f, -1f)
         }
     }
