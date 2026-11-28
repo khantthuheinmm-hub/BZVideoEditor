@@ -51,8 +51,14 @@ data class VideoOverlayConfig(
     val watermarkSizePercent: Float = 4f,
     val watermarkMotion: String = "Bounce",
     val watermarkFixedPosition: String = "Center",
-    val watermarkRepeatSeconds: Float = 5f
+    val watermarkRepeatSeconds: Float = 5f,
+
+    // Intro / Outro Photo
+    val introOutroPhotoUri: Uri? = null,
+    val introOutroPosition: String = "Off",
+    val introOutroDurationSeconds: Int = 5
 )
+
 
 class VideoOverlayFactory private constructor(
     private val overlays: List<TextureOverlay>,
