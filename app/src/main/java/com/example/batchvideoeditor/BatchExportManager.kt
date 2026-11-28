@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.util.Log
 import androidx.media3.common.MediaItem
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.ExportException
@@ -40,12 +41,18 @@ class BatchExportManager(
         fun onProgress(index: Int, total: Int, percent: Int)
         fun onVideoSaved(index: Int, total: Int, savedUri: Uri)
         fun onVideoFailed(index: Int, total: Int, message: String)
-        fun onBatchFinished(successCount: Int, failedCount: Int, cancelled: Boolean)
+        fun onBatchFinished(
+            successCount: Int,
+            failedCount: Int,
+            cancelled: Boolean
+        )
     }
 
     private val appContext = context.applicationContext
     private val resolver = appContext.contentResolver
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main.immediate
+    )
 
     private var transformer: Transformer? = null
     private var activeOverlayFactory: VideoOverlayFactory? = null
@@ -91,6 +98,30 @@ class BatchExportManager(
         finishBatch()
     }
 
+    private fun describeError(error: Throwable): String {
+        val details = mutableListOf<String>()
+        var current: Throwable? = error
+        var depth = 0
+
+        while (current != null && depth < 5) {
+            val name = current.javaClass.simpleName.ifBlank {
+                current.javaClass.name
+            }
+            val message = current.message?.trim()
+
+            details += if (message.isNullOrBlank()) {
+                name
+            } else {
+                "$name: $message"
+            }
+
+            current = current.cause
+            depth++
+        }
+
+        return details.joinToString(" <- ").take(1800)
+    }
+
     private fun exportNext() {
         if (finished) return
 
@@ -134,17 +165,27 @@ class BatchExportManager(
                         if (finished || cancelled) return@launch
 
                         successCount++
-                        callback.onVideoSaved(index, sources.size, saved)
+                        callback.onVideoSaved(
+                            index,
+                            sources.size,
+                            saved
+                        )
 
                     } catch (error: Exception) {
                         if (finished || cancelled) return@launch
+
+                        Log.e(
+                            "BZVideoExport",
+                            "Failed to save exported video $index",
+                            error
+                        )
 
                         failedCount++
 
                         callback.onVideoFailed(
                             index,
                             sources.size,
-                            error.message ?: "Could not save exported video."
+                            describeError(error)
                         )
 
                     } finally {
@@ -181,12 +222,18 @@ class BatchExportManager(
                     currentOutput = null
                 }
 
+                Log.e(
+                    "BZVideoExport",
+                    "Media3 export for video $index failed",
+                    exportException
+                )
+
                 failedCount++
 
                 callback.onVideoFailed(
                     index,
                     sources.size,
-                    exportException.message ?: "Video export failed."
+                    describeError(exportException)
                 )
 
                 currentIndex++
@@ -220,6 +267,12 @@ class BatchExportManager(
             watchProgress(newTransformer, index)
 
         } catch (error: Exception) {
+            Log.e(
+                "BZVideoExport",
+                "Could not start export for video $index",
+                error
+            )
+
             transformer = null
 
             activeOverlayFactory?.close()
@@ -233,7 +286,7 @@ class BatchExportManager(
             callback.onVideoFailed(
                 index,
                 sources.size,
-                error.message ?: "Could not start video export."
+                describeError(error)
             )
 
             currentIndex++
