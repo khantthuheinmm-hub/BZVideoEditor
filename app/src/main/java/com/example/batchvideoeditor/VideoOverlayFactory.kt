@@ -36,6 +36,11 @@ data class VideoOverlayConfig(
     val logoPosition: String = "Top right",
     val logoScalePercent: Float = 12f,
 
+    // Intro / Outro Photo
+    val introOutroPhotoUri: Uri? = null,
+    val introOutroPosition: String = "Off",
+    val introOutroDurationSeconds: Int = 5,
+
     val tickerEnabled: Boolean = false,
     val tickerText: String = "",
     val tickerDirection: String = "Right to left",
@@ -51,12 +56,7 @@ data class VideoOverlayConfig(
     val watermarkSizePercent: Float = 4f,
     val watermarkMotion: String = "Bounce",
     val watermarkFixedPosition: String = "Center",
-    val watermarkRepeatSeconds: Float = 5f,
-
-    // Intro / Outro Photo
-    val introOutroPhotoUri: Uri? = null,
-    val introOutroPosition: String = "Off",
-    val introOutroDurationSeconds: Int = 5
+    val watermarkRepeatSeconds: Float = 5f
 )
 
 
