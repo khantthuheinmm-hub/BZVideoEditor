@@ -76,9 +76,22 @@ fun EditorApp() {
         }
     }
 
-    val logoPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent()
-    ) { uri -> logoUri = uri }
+val logoPicker = rememberLauncherForActivityResult(
+    ActivityResultContracts.OpenDocument()
+) { uri ->
+    if (uri != null) {
+        try {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+            logoUri = uri
+            status = "Logo image selected."
+        } catch (error: Exception) {
+            status = "Could not keep logo access: ${error.message}"
+        }
+    }
+}
 
     MaterialTheme(
         colorScheme = darkColorScheme(
