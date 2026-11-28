@@ -64,6 +64,11 @@ fun EditorApp() {
     var logoPosition by remember { mutableStateOf("Top right") }
     var logoScale by remember { mutableFloatStateOf(12f) }
 
+    var introOutroPhotoUri by remember { mutableStateOf<Uri?>(null) }
+    var introOutroPhotoBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var introOutroPosition by remember { mutableStateOf("Off") }
+    var introOutroDurationSeconds by remember { mutableIntStateOf(5) }
+
     var tickerEnabled by remember { mutableStateOf(false) }
     var tickerText by remember { mutableStateOf("") }
     var tickerDirection by remember { mutableStateOf("Right to left") }
@@ -71,8 +76,8 @@ fun EditorApp() {
     var tickerSpeed by remember { mutableFloatStateOf(20f) }
     var tickerColorName by remember { mutableStateOf("White") }
     var tickerStyle by remember { mutableStateOf("Background") }
-    var tickerRepeatCount by remember { mutableStateOf(0) }
-    var tickerInterval by remember { mutableStateOf(5) }
+    var tickerRepeatCount by remember { mutableIntStateOf(0) }
+    var tickerInterval by remember { mutableIntStateOf(5) }
 
     var watermarkEnabled by remember { mutableStateOf(false) }
     var watermarkText by remember { mutableStateOf("") }
@@ -82,7 +87,7 @@ fun EditorApp() {
     var watermarkSpeed by remember { mutableFloatStateOf(5f) }
 
     var status by remember {
-        mutableStateOf("Choose a logo and select videos to begin.")
+        mutableStateOf("Choose a logo, intro/outro photo, or select videos to begin.")
     }
     var isExporting by remember { mutableStateOf(false) }
     var exportProgress by remember { mutableFloatStateOf(0f) }
@@ -107,6 +112,17 @@ fun EditorApp() {
     LaunchedEffect(logoUri) {
         val uri = logoUri
         logoBitmap = if (uri == null) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                loadLogoPreview(context, uri)
+            }
+        }
+    }
+
+    LaunchedEffect(introOutroPhotoUri) {
+        val uri = introOutroPhotoUri
+        introOutroPhotoBitmap = if (uri == null) {
             null
         } else {
             withContext(Dispatchers.IO) {
@@ -191,6 +207,23 @@ fun EditorApp() {
 
             logoUri = uri
             status = "Logo selected."
+        }
+    }
+
+    val introOutroPhotoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {
+            }
+
+            introOutroPhotoUri = uri
+            status = "Intro/Outro photo selected."
         }
     }
 
@@ -328,7 +361,98 @@ fun EditorApp() {
                     }
                 }
 
-                item { SectionTitle("02  SCROLLING TEXT") }
+                item { SectionTitle("02  INTRO / OUTRO PHOTO") }
+
+                item {
+                    PanelCard {
+                        Text(
+                            "Choose one photo to show at the beginning, end, or both.",
+                            color = Muted,
+                            fontSize = 12.sp
+                        )
+
+                        Button(
+                            onClick = {
+                                introOutroPhotoPicker.launch(arrayOf("image/*"))
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !isExporting
+                        ) {
+                            Icon(Icons.Default.Image, null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Choose intro/outro photo")
+                        }
+
+                        introOutroPhotoBitmap?.let { bitmap ->
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(170.dp)
+                                    .background(
+                                        Color(0xFF0B0F14),
+                                        RoundedCornerShape(12.dp)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Image(
+                                    bitmap.asImageBitmap(),
+                                    contentDescription = "Intro/outro photo preview",
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(150.dp),
+                                    contentScale = ContentScale.Fit
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    introOutroPhotoUri = null
+                                    introOutroPhotoBitmap = null
+                                    introOutroPosition = "Off"
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = !isExporting
+                            ) {
+                                Text("Remove photo")
+                            }
+                        }
+
+                        Text("Photo placement")
+                        ChoiceChips(
+                            listOf("Off", "Start", "End", "Both"),
+                            introOutroPosition,
+                            !isExporting
+                        ) {
+                            introOutroPosition = it
+                        }
+
+                        Text(
+                            "Photo duration: $introOutroDurationSeconds seconds",
+                            color = Muted,
+                            fontSize = 12.sp
+                        )
+
+                        Slider(
+                            value = introOutroDurationSeconds.toFloat(),
+                            onValueChange = {
+                                introOutroDurationSeconds = it.toInt()
+                            },
+                            valueRange = 1f..15f,
+                            steps = 13,
+                            enabled = !isExporting &&
+                                introOutroPhotoUri != null &&
+                                introOutroPosition != "Off"
+                        )
+
+                        Text(
+                            "The selected photo will be added before/after each video. Both uses the same duration.",
+                            color = Muted,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+
+                item { SectionTitle("03  SCROLLING TEXT") }
 
                 item {
                     PanelCard {
@@ -417,7 +541,7 @@ fun EditorApp() {
                     }
                 }
 
-                item { SectionTitle("03  TRANSPARENT WATERMARK") }
+                item { SectionTitle("04  TRANSPARENT WATERMARK") }
 
                 item {
                     PanelCard {
@@ -495,7 +619,7 @@ fun EditorApp() {
                     }
                 }
 
-                item { SectionTitle("04  BATCH VIDEOS") }
+                item { SectionTitle("05  BATCH VIDEOS") }
 
                 item {
                     PanelCard {
@@ -541,7 +665,7 @@ fun EditorApp() {
                     }
                 }
 
-                item { SectionTitle("05  EXPORT") }
+                item { SectionTitle("06  EXPORT") }
 
                 item {
                     PanelCard {
@@ -569,13 +693,17 @@ fun EditorApp() {
                                     val hasTicker = tickerEnabled && tickerText.isNotBlank()
                                     val hasWatermark =
                                         watermarkEnabled && watermarkText.isNotBlank()
+                                    val hasIntroOutroPhoto =
+                                        introOutroPhotoUri != null &&
+                                            introOutroPosition != "Off"
 
                                     when {
                                         selectedVideos.isEmpty() ->
                                             status = "Select at least one video first."
 
-                                        !hasLogo && !hasTicker && !hasWatermark ->
-                                            status = "Choose a logo or enable an overlay."
+                                        !hasLogo && !hasTicker && !hasWatermark &&
+                                            !hasIntroOutroPhoto ->
+                                            status = "Choose a logo, intro/outro photo, or enable an overlay."
 
                                         tickerEnabled && tickerText.isBlank() ->
                                             status = "Enter scrolling text."
@@ -605,7 +733,10 @@ fun EditorApp() {
                                                 watermarkSize = watermarkSize,
                                                 watermarkMotion = watermarkMotion,
                                                 watermarkFixedPosition = watermarkFixedPosition,
-                                                watermarkSpeed = watermarkSpeed
+                                                watermarkSpeed = watermarkSpeed,
+                                                introOutroPhotoUri = introOutroPhotoUri,
+                                                introOutroPosition = introOutroPosition,
+                                                introOutroDurationSeconds = introOutroDurationSeconds
                                             )
                                             isExporting = true
                                             exportProgress = 0f
@@ -696,7 +827,10 @@ private fun startBackgroundExport(
     watermarkSize: Float,
     watermarkMotion: String,
     watermarkFixedPosition: String,
-    watermarkSpeed: Float
+    watermarkSpeed: Float,
+    introOutroPhotoUri: Uri?,
+    introOutroPosition: String,
+    introOutroDurationSeconds: Int
 ) {
     val intent = Intent(
         context,
@@ -733,6 +867,19 @@ private fun startBackgroundExport(
             watermarkFixedPosition
         )
         putExtra(ExportForegroundService.EXTRA_WATERMARK_REPEAT, watermarkSpeed)
+
+        putExtra(
+            ExportForegroundService.EXTRA_INTRO_OUTRO_PHOTO_URI,
+            introOutroPhotoUri
+        )
+        putExtra(
+            ExportForegroundService.EXTRA_INTRO_OUTRO_POSITION,
+            introOutroPosition
+        )
+        putExtra(
+            ExportForegroundService.EXTRA_INTRO_OUTRO_DURATION,
+            introOutroDurationSeconds
+        )
     }
 
     ContextCompat.startForegroundService(context, intent)
