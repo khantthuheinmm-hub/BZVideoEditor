@@ -1,13 +1,23 @@
 
 package com.example.batchvideoeditor
 
+import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -18,10 +28,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private val Bg = Color(0xFF0B0F14)
 private val Panel = Color(0xFF151C25)
@@ -31,6 +45,7 @@ private val Muted = Color(0xFF9AA6B2)
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
         setContent {
             EditorApp()
         }
@@ -61,12 +76,12 @@ fun EditorApp() {
         mutableFloatStateOf(12f)
     }
 
-    var tickerText by remember {
-        mutableStateOf("")
-    }
-
     var tickerEnabled by remember {
         mutableStateOf(false)
+    }
+
+    var tickerText by remember {
+        mutableStateOf("")
     }
 
     var tickerDirection by remember {
@@ -77,16 +92,24 @@ fun EditorApp() {
         mutableStateOf("Bottom")
     }
 
-    var tickerRepeat by remember {
-        mutableFloatStateOf(30f)
+    var tickerSpeed by remember {
+        mutableFloatStateOf(20f)
     }
 
-    var watermark by remember {
-        mutableStateOf("")
+    var tickerColorName by remember {
+        mutableStateOf("White")
+    }
+
+    var tickerStyle by remember {
+        mutableStateOf("Background")
     }
 
     var watermarkEnabled by remember {
         mutableStateOf(false)
+    }
+
+    var watermarkText by remember {
+        mutableStateOf("")
     }
 
     var watermarkSize by remember {
@@ -97,14 +120,12 @@ fun EditorApp() {
         mutableStateOf("Moving")
     }
 
-    var watermarkRepeat by remember {
+    var watermarkSpeed by remember {
         mutableFloatStateOf(15f)
     }
 
     var status by remember {
-        mutableStateOf(
-            "Choose a design, then select up to 100 videos."
-        )
+        mutableStateOf("Choose a logo and select videos to begin.")
     }
 
     var isExporting by remember {
@@ -115,86 +136,134 @@ fun EditorApp() {
         mutableFloatStateOf(0f)
     }
 
-    var exportManager by remember {
-        mutableStateOf<BatchExportManager?>(null)
+    var logoBitmap by remember {
+        mutableStateOf<Bitmap?>(null)
     }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            exportManager?.release()
-            exportManager = null
+    val notificationPermissionLauncher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            notificationPermissionLauncher.launch(
+                Manifest.permission.POST_NOTIFICATIONS
+            )
         }
     }
 
-    // VIDEO PICKER
+    // Load logo preview off the main thread.
+    LaunchedEffect(logoUri) {
+        val uri = logoUri
+
+        logoBitmap = if (uri == null) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                try {
+                    context.contentResolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it)
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }
+    }
+
+    // Receive progress updates from the foreground service.
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(
+                receiverContext: Context?,
+                intent: Intent?
+            ) {
+                if (intent?.action != ExportForegroundService.BROADCAST_UPDATE) {
+                    return
+                }
+
+                status = intent.getStringExtra(
+                    ExportForegroundService.EXTRA_STATUS
+                ) ?: status
+
+                exportProgress = (
+                    intent.getIntExtra(
+                        ExportForegroundService.EXTRA_PROGRESS,
+                        0
+                    ).coerceIn(0, 100) / 100f
+                )
+
+                isExporting = intent.getBooleanExtra(
+                    ExportForegroundService.EXTRA_EXPORTING,
+                    false
+                )
+            }
+        }
+
+        val filter = IntentFilter(
+            ExportForegroundService.BROADCAST_UPDATE
+        )
+
+        if (Build.VERSION.SDK_INT >= 33) {
+            context.registerReceiver(
+                receiver,
+                filter,
+                Context.RECEIVER_NOT_EXPORTED
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.registerReceiver(receiver, filter)
+        }
+
+        onDispose {
+            try {
+                context.unregisterReceiver(receiver)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     val videoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments()
+        ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
-
         if (!isExporting) {
-            val limitedUris = uris.take(100)
+            val limited = uris.take(100)
 
-            var persistentCount = 0
-
-            limitedUris.forEach { uri ->
+            limited.forEach { uri ->
                 try {
                     context.contentResolver.takePersistableUriPermission(
                         uri,
                         Intent.FLAG_GRANT_READ_URI_PERMISSION
                     )
-                    persistentCount++
-                } catch (_: SecurityException) {
-                    // The selected URI may still be readable
-                    // during the current granted access period.
                 } catch (_: Exception) {
-                    // Continue processing the other selected videos.
                 }
             }
 
-            selectedVideos = limitedUris
+            selectedVideos = limited
 
-            status = when {
-                limitedUris.isEmpty() -> {
-                    "No videos selected."
-                }
-
-                persistentCount == limitedUris.size -> {
-                    "${limitedUris.size} video(s) selected."
-                }
-
-                else -> {
-                    "${limitedUris.size} video(s) selected. " +
-                        "$persistentCount persistent access grant(s)."
-                }
+            status = if (limited.isEmpty()) {
+                "No videos selected."
+            } else {
+                "${limited.size} video(s) selected."
             }
         }
     }
 
-    // LOGO PICKER
     val logoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
+        ActivityResultContracts.OpenDocument()
     ) { uri ->
-
         if (uri != null) {
             try {
                 context.contentResolver.takePersistableUriPermission(
                     uri,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
-
-                logoUri = uri
-                status = "Logo image selected."
-
-            } catch (error: SecurityException) {
-                // Keep the returned URI for immediate use even if
-                // persistent permission could not be obtained.
-                logoUri = uri
-                status = "Logo selected. Persistent access unavailable."
-
-            } catch (error: Exception) {
-                logoUri = uri
-                status = "Logo selected, but access could not be saved."
+            } catch (_: Exception) {
             }
+
+            logoUri = uri
+            status = "Logo selected."
         }
     }
 
@@ -219,7 +288,6 @@ fun EditorApp() {
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
 
-                // HEADER
                 item {
                     Row(
                         verticalAlignment = Alignment.CenterVertically
@@ -242,7 +310,7 @@ fun EditorApp() {
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(
-                                "BATCH VIDEO",
+                                "BZ VIDEO",
                                 fontSize = 21.sp,
                                 fontWeight = FontWeight.Black
                             )
@@ -259,7 +327,7 @@ fun EditorApp() {
                             shape = RoundedCornerShape(50)
                         ) {
                             Text(
-                                "BETA",
+                                "EDITOR",
                                 modifier = Modifier.padding(
                                     horizontal = 12.dp,
                                     vertical = 6.dp
@@ -272,15 +340,12 @@ fun EditorApp() {
                     }
                 }
 
-                // DESIGN SECTION
                 item {
-                    SectionTitle("01  DESIGN")
+                    SectionTitle("01  LOGO DESIGN")
                 }
 
-                // LOGO SETTINGS
                 item {
                     PanelCard {
-
                         Row(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -323,14 +388,52 @@ fun EditorApp() {
                                 Icons.Default.Image,
                                 contentDescription = null
                             )
-
                             Spacer(Modifier.width(8.dp))
-
                             Text("Choose logo image")
                         }
 
-                        if (logoEnabled) {
+                        if (logoBitmap != null) {
+                            Text(
+                                "Selected logo preview",
+                                color = Muted,
+                                fontSize = 12.sp
+                            )
 
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(150.dp)
+                                    .background(
+                                        Color(0xFF0B0F14),
+                                        RoundedCornerShape(12.dp)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Image(
+                                    bitmap = logoBitmap!!.asImageBitmap(),
+                                    contentDescription = "Selected logo preview",
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(130.dp)
+                                    ,
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Fit
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    logoUri = null
+                                    logoBitmap = null
+                                    status = "Logo removed."
+                                },
+                                enabled = !isExporting,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Remove logo")
+                            }
+                        }
+
+                        if (logoEnabled) {
                             Text("Logo position")
 
                             ChoiceChips(
@@ -348,7 +451,7 @@ fun EditorApp() {
                             }
 
                             Text(
-                                "Logo width: ${logoScale.toInt()}% of video",
+                                "Logo width: ${logoScale.toInt()}%",
                                 color = Muted,
                                 fontSize = 12.sp
                             )
@@ -365,39 +468,23 @@ fun EditorApp() {
                     }
                 }
 
-                // SCROLLING TEXT
+                item {
+                    SectionTitle("02  SCROLLING TEXT")
+                }
+
                 item {
                     PanelCard {
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(
-                                    "Scrolling text",
-                                    fontWeight = FontWeight.SemiBold
-                                )
-
-                                Text(
-                                    "Ticker text overlay",
-                                    color = Muted,
-                                    fontSize = 12.sp
-                                )
+                        ToggleRow(
+                            title = "Scrolling text",
+                            subtitle = "Moving text overlay",
+                            checked = tickerEnabled,
+                            enabled = !isExporting,
+                            onCheckedChange = {
+                                tickerEnabled = it
                             }
-
-                            Switch(
-                                checked = tickerEnabled,
-                                onCheckedChange = {
-                                    tickerEnabled = it
-                                },
-                                enabled = !isExporting
-                            )
-                        }
+                        )
 
                         if (tickerEnabled) {
-
                             OutlinedTextField(
                                 value = tickerText,
                                 onValueChange = {
@@ -409,6 +496,37 @@ fun EditorApp() {
                                 modifier = Modifier.fillMaxWidth(),
                                 enabled = !isExporting
                             )
+
+                            Text("Text color")
+
+                            ChoiceChips(
+                                options = listOf(
+                                    "White",
+                                    "Yellow",
+                                    "Red",
+                                    "Green",
+                                    "Blue",
+                                    "Black"
+                                ),
+                                selected = tickerColorName,
+                                enabled = !isExporting
+                            ) {
+                                tickerColorName = it
+                            }
+
+                            Text("Text design")
+
+                            ChoiceChips(
+                                options = listOf(
+                                    "Plain",
+                                    "Background",
+                                    "Outline"
+                                ),
+                                selected = tickerStyle,
+                                enabled = !isExporting
+                            ) {
+                                tickerStyle = it
+                            }
 
                             Text("Direction")
 
@@ -438,60 +556,50 @@ fun EditorApp() {
                             }
 
                             Text(
-                                "Repeat every ${tickerRepeat.toInt()} seconds",
+                                "Movement cycle: ${tickerSpeed.toInt()} seconds",
                                 color = Muted,
                                 fontSize = 12.sp
                             )
 
                             Slider(
-                                value = tickerRepeat,
+                                value = tickerSpeed,
                                 onValueChange = {
-                                    tickerRepeat = it
+                                    tickerSpeed = it
                                 },
-                                valueRange = 5f..300f,
+                                valueRange = 2f..60f,
                                 enabled = !isExporting
+                            )
+
+                            Text(
+                                "Lower seconds = faster scrolling",
+                                color = Muted,
+                                fontSize = 11.sp
                             )
                         }
                     }
                 }
 
-                // WATERMARK
+                item {
+                    SectionTitle("03  WATERMARK")
+                }
+
                 item {
                     PanelCard {
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(
-                                    "Moving watermark",
-                                    fontWeight = FontWeight.SemiBold
-                                )
-
-                                Text(
-                                    "Text watermark overlay",
-                                    color = Muted,
-                                    fontSize = 12.sp
-                                )
+                        ToggleRow(
+                            title = "Transparent watermark",
+                            subtitle = "Outline text without a solid background",
+                            checked = watermarkEnabled,
+                            enabled = !isExporting,
+                            onCheckedChange = {
+                                watermarkEnabled = it
                             }
-
-                            Switch(
-                                checked = watermarkEnabled,
-                                onCheckedChange = {
-                                    watermarkEnabled = it
-                                },
-                                enabled = !isExporting
-                            )
-                        }
+                        )
 
                         if (watermarkEnabled) {
-
                             OutlinedTextField(
-                                value = watermark,
+                                value = watermarkText,
                                 onValueChange = {
-                                    watermark = it
+                                    watermarkText = it
                                 },
                                 label = {
                                     Text("Watermark text")
@@ -501,7 +609,7 @@ fun EditorApp() {
                             )
 
                             Text(
-                                "Text size: ${watermarkSize.toInt()}% of video width",
+                                "Text size: ${watermarkSize.toInt()}%",
                                 color = Muted,
                                 fontSize = 12.sp
                             )
@@ -511,7 +619,7 @@ fun EditorApp() {
                                 onValueChange = {
                                     watermarkSize = it
                                 },
-                                valueRange = 1f..12f,
+                                valueRange = 1f..8f,
                                 enabled = !isExporting
                             )
 
@@ -529,32 +637,35 @@ fun EditorApp() {
                             }
 
                             Text(
-                                "Move/repeat interval: ${watermarkRepeat.toInt()} seconds",
+                                "Movement cycle: ${watermarkSpeed.toInt()} seconds",
                                 color = Muted,
                                 fontSize = 12.sp
                             )
 
                             Slider(
-                                value = watermarkRepeat,
+                                value = watermarkSpeed,
                                 onValueChange = {
-                                    watermarkRepeat = it
+                                    watermarkSpeed = it
                                 },
-                                valueRange = 3f..120f,
+                                valueRange = 2f..60f,
                                 enabled = !isExporting
+                            )
+
+                            Text(
+                                "Lower seconds = faster movement",
+                                color = Muted,
+                                fontSize = 11.sp
                             )
                         }
                     }
                 }
 
-                // VIDEO SECTION
                 item {
-                    SectionTitle("02  BATCH VIDEOS")
+                    SectionTitle("04  BATCH VIDEOS")
                 }
 
-                // VIDEO PICKER
                 item {
                     PanelCard {
-
                         Row(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -592,14 +703,11 @@ fun EditorApp() {
                                 Icons.Default.Add,
                                 contentDescription = null
                             )
-
                             Spacer(Modifier.width(8.dp))
-
                             Text("Select videos")
                         }
 
                         if (selectedVideos.isNotEmpty()) {
-
                             OutlinedButton(
                                 onClick = {
                                     selectedVideos = emptyList()
@@ -620,15 +728,12 @@ fun EditorApp() {
                     }
                 }
 
-                // EXPORT SECTION
+                item {
+                    SectionTitle("05  EXPORT")
+                }
+
                 item {
                     PanelCard {
-
-                        Text(
-                            "03  EXPORT",
-                            fontWeight = FontWeight.Bold
-                        )
-
                         Text(
                             status,
                             color = Muted,
@@ -636,9 +741,8 @@ fun EditorApp() {
                         )
 
                         if (isExporting) {
-
                             LinearProgressIndicator(
-                                progress = exportProgress.coerceIn(0f, 1f),
+                                progress = { exportProgress.coerceIn(0f, 1f) },
                                 modifier = Modifier.fillMaxWidth()
                             )
 
@@ -650,7 +754,14 @@ fun EditorApp() {
 
                             OutlinedButton(
                                 onClick = {
-                                    exportManager?.cancel()
+                                    val cancelIntent = Intent(
+                                        context,
+                                        ExportForegroundService::class.java
+                                    ).apply {
+                                        action = ExportForegroundService.ACTION_CANCEL
+                                    }
+
+                                    context.startService(cancelIntent)
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -658,163 +769,69 @@ fun EditorApp() {
                                     Icons.Default.Close,
                                     contentDescription = null
                                 )
-
                                 Spacer(Modifier.width(8.dp))
-
                                 Text("Cancel export")
                             }
-
                         } else {
-
                             Button(
                                 onClick = {
-
                                     if (selectedVideos.isEmpty()) {
-
                                         status = "Select at least one video first."
-
+                                    } else if (
+                                        logoEnabled && logoUri == null &&
+                                        !tickerEnabled && !watermarkEnabled
+                                    ) {
+                                        status = "Choose a logo or enable an overlay."
                                     } else {
-
-                                        val overlayConfig = VideoOverlayConfig(
-
-                                            logoUri = if (logoEnabled) {
-                                                logoUri
-                                            } else {
-                                                null
-                                            },
-
+                                        startBackgroundExport(
+                                            context = context,
+                                            videos = selectedVideos,
+                                            logoUri = logoUri,
                                             logoEnabled = logoEnabled,
                                             logoPosition = logoPosition,
-                                            logoScalePercent = logoScale,
-
+                                            logoScale = logoScale,
                                             tickerEnabled = tickerEnabled,
                                             tickerText = tickerText,
                                             tickerDirection = tickerDirection,
                                             tickerPosition = tickerPosition,
-                                            tickerRepeatSeconds = tickerRepeat,
-
+                                            tickerSpeed = tickerSpeed,
+                                            tickerColor = tickerColor(tickerColorName),
+                                            tickerStyle = tickerStyle,
                                             watermarkEnabled = watermarkEnabled,
-                                            watermarkText = watermark,
-                                            watermarkSizePercent = watermarkSize,
+                                            watermarkText = watermarkText,
+                                            watermarkSize = watermarkSize,
                                             watermarkMotion = watermarkMotion,
-                                            watermarkRepeatSeconds = watermarkRepeat
+                                            watermarkSpeed = watermarkSpeed
                                         )
 
-                                        val manager = BatchExportManager(
-                                            context = context,
-
-                                            callback = object : BatchExportManager.Callback {
-
-                                                override fun onBatchStarted(total: Int) {
-                                                    isExporting = true
-                                                    exportProgress = 0f
-
-                                                    status =
-                                                        "Starting batch export: $total video(s)."
-                                                }
-
-                                                override fun onVideoStarted(
-                                                    index: Int,
-                                                    total: Int,
-                                                    source: Uri
-                                                ) {
-                                                    exportProgress = 0f
-
-                                                    status =
-                                                        "Exporting video $index of $total..."
-                                                }
-
-                                                override fun onProgress(
-                                                    index: Int,
-                                                    total: Int,
-                                                    percent: Int
-                                                ) {
-                                                    exportProgress =
-                                                        percent.coerceIn(0, 100) / 100f
-
-                                                    status =
-                                                        "Exporting video $index of $total... $percent%"
-                                                }
-
-                                                override fun onVideoSaved(
-                                                    index: Int,
-                                                    total: Int,
-                                                    savedUri: Uri
-                                                ) {
-                                                    status =
-                                                        "Video $index of $total saved to Movies/BZVideoEditor."
-                                                }
-
-                                                override fun onVideoFailed(
-                                                    index: Int,
-                                                    total: Int,
-                                                    message: String
-                                                ) {
-                                                    status =
-                                                        "Video $index of $total failed: $message"
-                                                }
-
-                                                override fun onBatchFinished(
-                                                    successCount: Int,
-                                                    failedCount: Int,
-                                                    cancelled: Boolean
-                                                ) {
-                                                    isExporting = false
-
-                                                    exportProgress =
-                                                        if (successCount + failedCount > 0) {
-                                                            1f
-                                                        } else {
-                                                            0f
-                                                        }
-
-                                                    status = if (cancelled) {
-                                                        "Export cancelled. Saved: $successCount, failed: $failedCount."
-                                                    } else {
-                                                        "Batch finished. Success: $successCount, failed: $failedCount."
-                                                    }
-
-                                                    exportManager?.release()
-                                                    exportManager = null
-                                                }
-                                            },
-
-                                            overlayConfig = overlayConfig
-                                        )
-
-                                        exportManager = manager
-                                        manager.start(selectedVideos)
+                                        isExporting = true
+                                        exportProgress = 0f
+                                        status = "Starting background export..."
                                     }
                                 },
-
                                 modifier = Modifier.fillMaxWidth(),
-
                                 enabled = selectedVideos.isNotEmpty() && !isExporting
-
                             ) {
                                 Icon(
                                     Icons.Default.AutoAwesome,
                                     contentDescription = null
                                 )
-
                                 Spacer(Modifier.width(8.dp))
-
                                 Text("Start batch export")
                             }
                         }
 
                         Text(
-                            "Exported videos are saved in the Movies/BZVideoEditor folder.",
+                            "Saved in Movies/BZVideoEditor.",
                             color = Muted,
                             fontSize = 11.sp
                         )
                     }
                 }
 
-                // FOOTER
                 item {
                     Text(
-                        "BATCH VIDEO EDITOR  •  VERSION 0.1.0",
+                        "BZ VIDEO LOGO EDITOR • VERSION 1.0.0",
                         color = Muted,
                         fontSize = 10.sp,
                         modifier = Modifier
@@ -827,7 +844,105 @@ fun EditorApp() {
     }
 }
 
-// SECTION TITLE
+private fun startBackgroundExport(
+    context: Context,
+    videos: List<Uri>,
+    logoUri: Uri?,
+    logoEnabled: Boolean,
+    logoPosition: String,
+    logoScale: Float,
+    tickerEnabled: Boolean,
+    tickerText: String,
+    tickerDirection: String,
+    tickerPosition: String,
+    tickerSpeed: Float,
+    tickerColor: Int,
+    tickerStyle: String,
+    watermarkEnabled: Boolean,
+    watermarkText: String,
+    watermarkSize: Float,
+    watermarkMotion: String,
+    watermarkSpeed: Float
+) {
+    val intent = Intent(
+        context,
+        ExportForegroundService::class.java
+    ).apply {
+        action = ExportForegroundService.ACTION_START
+
+        putParcelableArrayListExtra(
+            ExportForegroundService.EXTRA_VIDEOS,
+            ArrayList(videos)
+        )
+
+        putExtra(ExportForegroundService.EXTRA_LOGO_URI, logoUri)
+        putExtra(ExportForegroundService.EXTRA_LOGO_ENABLED, logoEnabled)
+        putExtra(ExportForegroundService.EXTRA_LOGO_POSITION, logoPosition)
+        putExtra(ExportForegroundService.EXTRA_LOGO_SCALE, logoScale)
+
+        putExtra(ExportForegroundService.EXTRA_TICKER_ENABLED, tickerEnabled)
+        putExtra(ExportForegroundService.EXTRA_TICKER_TEXT, tickerText)
+        putExtra(ExportForegroundService.EXTRA_TICKER_DIRECTION, tickerDirection)
+        putExtra(ExportForegroundService.EXTRA_TICKER_POSITION, tickerPosition)
+        putExtra(ExportForegroundService.EXTRA_TICKER_REPEAT, tickerSpeed)
+        putExtra(ExportForegroundService.EXTRA_TICKER_COLOR, tickerColor)
+        putExtra(ExportForegroundService.EXTRA_TICKER_STYLE, tickerStyle)
+
+        putExtra(ExportForegroundService.EXTRA_WATERMARK_ENABLED, watermarkEnabled)
+        putExtra(ExportForegroundService.EXTRA_WATERMARK_TEXT, watermarkText)
+        putExtra(ExportForegroundService.EXTRA_WATERMARK_SIZE, watermarkSize)
+        putExtra(ExportForegroundService.EXTRA_WATERMARK_MOTION, watermarkMotion)
+        putExtra(ExportForegroundService.EXTRA_WATERMARK_REPEAT, watermarkSpeed)
+    }
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        ContextCompat.startForegroundService(context, intent)
+    } else {
+        context.startService(intent)
+    }
+}
+
+private fun tickerColor(name: String): Int {
+    return when (name) {
+        "Yellow" -> AndroidColor.YELLOW
+        "Red" -> AndroidColor.RED
+        "Green" -> AndroidColor.GREEN
+        "Blue" -> AndroidColor.BLUE
+        "Black" -> AndroidColor.BLACK
+        else -> AndroidColor.WHITE
+    }
+}
+
+@Composable
+private fun ToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(
+            modifier = Modifier.weight(1f)
+        ) {
+            Text(title, fontWeight = FontWeight.SemiBold)
+            Text(
+                subtitle,
+                color = Muted,
+                fontSize = 12.sp
+            )
+        }
+
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled
+        )
+    }
+}
+
 @Composable
 private fun SectionTitle(text: String) {
     Text(
@@ -838,7 +953,6 @@ private fun SectionTitle(text: String) {
     )
 }
 
-// PANEL CARD
 @Composable
 private fun PanelCard(
     content: @Composable ColumnScope.() -> Unit
@@ -856,7 +970,6 @@ private fun PanelCard(
     }
 }
 
-// CHOICE CHIPS
 @Composable
 private fun ChoiceChips(
     options: List<String>,
@@ -868,21 +981,16 @@ private fun ChoiceChips(
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         options.chunked(3).forEach { rowOptions ->
-
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 rowOptions.forEach { option ->
-
                     FilterChip(
                         selected = selected == option,
-
                         onClick = {
                             onSelect(option)
                         },
-
                         enabled = enabled,
-
                         label = {
                             Text(
                                 option,
