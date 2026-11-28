@@ -12,18 +12,16 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 
 class ExportForegroundService : Service() {
 
     companion object {
-        const val ACTION_START =
-            "com.example.batchvideoeditor.START_EXPORT"
-        const val ACTION_CANCEL =
-            "com.example.batchvideoeditor.CANCEL_EXPORT"
+        const val ACTION_START = "com.example.batchvideoeditor.START_EXPORT"
+        const val ACTION_CANCEL = "com.example.batchvideoeditor.CANCEL_EXPORT"
 
-        const val BROADCAST_UPDATE =
-            "com.example.batchvideoeditor.EXPORT_UPDATE"
+        const val BROADCAST_UPDATE = "com.example.batchvideoeditor.EXPORT_UPDATE"
 
         const val EXTRA_VIDEOS = "videos"
 
@@ -46,8 +44,7 @@ class ExportForegroundService : Service() {
         const val EXTRA_WATERMARK_TEXT = "watermark_text"
         const val EXTRA_WATERMARK_SIZE = "watermark_size"
         const val EXTRA_WATERMARK_MOTION = "watermark_motion"
-        const val EXTRA_WATERMARK_FIXED_POSITION =
-            "watermark_fixed_position"
+        const val EXTRA_WATERMARK_FIXED_POSITION = "watermark_fixed_position"
         const val EXTRA_WATERMARK_REPEAT = "watermark_repeat"
 
         const val EXTRA_STATUS = "status"
@@ -56,9 +53,13 @@ class ExportForegroundService : Service() {
 
         private const val CHANNEL_ID = "bz_video_export"
         private const val NOTIFICATION_ID = 501
+
+        private const val WAKE_LOCK_TIMEOUT =
+            12L * 60L * 60L * 1000L
     }
 
     private var exportManager: BatchExportManager? = null
+    private var exportWakeLock: PowerManager.WakeLock? = null
     private var lastNotificationProgress = -1
 
     override fun onCreate() {
@@ -74,6 +75,7 @@ class ExportForegroundService : Service() {
         startId: Int
     ): Int {
         when (intent?.action) {
+
             ACTION_CANCEL -> {
                 exportManager?.cancel()
                 return START_NOT_STICKY
@@ -86,14 +88,48 @@ class ExportForegroundService : Service() {
 
                 startForeground(
                     NOTIFICATION_ID,
-                    buildNotification("Preparing export...", 0, true)
+                    buildNotification(
+                        "Preparing export...",
+                        0,
+                        true
+                    )
                 )
 
+                acquireExportWakeLock()
                 startExport(intent)
             }
         }
 
         return START_NOT_STICKY
+    }
+
+    private fun acquireExportWakeLock() {
+        if (exportWakeLock?.isHeld == true) return
+
+        val powerManager = getSystemService(
+            Context.POWER_SERVICE
+        ) as PowerManager
+
+        exportWakeLock = powerManager.newWakeLock(
+            PowerManager.PARTIAL_WAKE_LOCK,
+            "$packageName:VideoExport"
+        ).apply {
+            setReferenceCounted(false)
+            acquire(WAKE_LOCK_TIMEOUT)
+        }
+    }
+
+    private fun releaseExportWakeLock() {
+        try {
+            exportWakeLock?.let {
+                if (it.isHeld) {
+                    it.release()
+                }
+            }
+        } catch (_: RuntimeException) {
+        } finally {
+            exportWakeLock = null
+        }
     }
 
     private fun startExport(intent: Intent) {
@@ -106,17 +142,31 @@ class ExportForegroundService : Service() {
 
         val config = VideoOverlayConfig(
             logoUri = getUri(intent, EXTRA_LOGO_URI),
-            logoEnabled = intent.getBooleanExtra(EXTRA_LOGO_ENABLED, false),
-            logoPosition = intent.getStringExtra(EXTRA_LOGO_POSITION)
-                ?: "Top right",
-            logoScalePercent = intent.getFloatExtra(EXTRA_LOGO_SCALE, 12f),
+            logoEnabled = intent.getBooleanExtra(
+                EXTRA_LOGO_ENABLED,
+                false
+            ),
+            logoPosition = intent.getStringExtra(
+                EXTRA_LOGO_POSITION
+            ) ?: "Top right",
+            logoScalePercent = intent.getFloatExtra(
+                EXTRA_LOGO_SCALE,
+                12f
+            ),
 
-            tickerEnabled = intent.getBooleanExtra(EXTRA_TICKER_ENABLED, false),
-            tickerText = intent.getStringExtra(EXTRA_TICKER_TEXT) ?: "",
-            tickerDirection = intent.getStringExtra(EXTRA_TICKER_DIRECTION)
-                ?: "Right to left",
-            tickerPosition = intent.getStringExtra(EXTRA_TICKER_POSITION)
-                ?: "Bottom",
+            tickerEnabled = intent.getBooleanExtra(
+                EXTRA_TICKER_ENABLED,
+                false
+            ),
+            tickerText = intent.getStringExtra(
+                EXTRA_TICKER_TEXT
+            ) ?: "",
+            tickerDirection = intent.getStringExtra(
+                EXTRA_TICKER_DIRECTION
+            ) ?: "Right to left",
+            tickerPosition = intent.getStringExtra(
+                EXTRA_TICKER_POSITION
+            ) ?: "Bottom",
             tickerRepeatSeconds = intent.getFloatExtra(
                 EXTRA_TICKER_REPEAT,
                 20f
@@ -133,20 +183,24 @@ class ExportForegroundService : Service() {
                 EXTRA_TICKER_COLOR,
                 android.graphics.Color.WHITE
             ),
-            tickerStyle = intent.getStringExtra(EXTRA_TICKER_STYLE)
-                ?: "Background",
+            tickerStyle = intent.getStringExtra(
+                EXTRA_TICKER_STYLE
+            ) ?: "Background",
 
             watermarkEnabled = intent.getBooleanExtra(
                 EXTRA_WATERMARK_ENABLED,
                 false
             ),
-            watermarkText = intent.getStringExtra(EXTRA_WATERMARK_TEXT) ?: "",
+            watermarkText = intent.getStringExtra(
+                EXTRA_WATERMARK_TEXT
+            ) ?: "",
             watermarkSizePercent = intent.getFloatExtra(
                 EXTRA_WATERMARK_SIZE,
                 4f
             ),
-            watermarkMotion = intent.getStringExtra(EXTRA_WATERMARK_MOTION)
-                ?: "Bounce",
+            watermarkMotion = intent.getStringExtra(
+                EXTRA_WATERMARK_MOTION
+            ) ?: "Bounce",
             watermarkFixedPosition = intent.getStringExtra(
                 EXTRA_WATERMARK_FIXED_POSITION
             ) ?: "Bottom right",
@@ -157,7 +211,12 @@ class ExportForegroundService : Service() {
         )
 
         lastNotificationProgress = -1
-        sendUpdate("Starting export: ${videos.size} video(s)", 0, true)
+
+        sendUpdate(
+            "Starting export: ${videos.size} video(s)",
+            0,
+            true
+        )
 
         exportManager = BatchExportManager(
             context = applicationContext,
@@ -175,7 +234,9 @@ class ExportForegroundService : Service() {
                     source: Uri
                 ) {
                     lastNotificationProgress = -1
+
                     val message = "Exporting video $index of $total"
+
                     updateNotification(message, 0, true)
                     sendUpdate(message, 0, true)
                 }
@@ -187,10 +248,11 @@ class ExportForegroundService : Service() {
                 ) {
                     val value = percent.coerceIn(0, 100)
 
-                    // Avoid unnecessary notification updates.
                     if (value != lastNotificationProgress) {
                         lastNotificationProgress = value
+
                         val message = "Video $index of $total • $value%"
+
                         updateNotification(message, value, true)
                         sendUpdate(message, value, true)
                     }
@@ -202,6 +264,7 @@ class ExportForegroundService : Service() {
                     savedUri: Uri
                 ) {
                     val message = "Saved video $index of $total"
+
                     updateNotification(message, 100, true)
                     sendUpdate(message, 100, true)
                 }
@@ -212,6 +275,7 @@ class ExportForegroundService : Service() {
                     message: String
                 ) {
                     val text = "Video $index failed: $message"
+
                     updateNotification(text, 0, true)
                     sendUpdate(text, 0, true)
                 }
@@ -241,6 +305,8 @@ class ExportForegroundService : Service() {
                     exportManager?.release()
                     exportManager = null
 
+                    releaseExportWakeLock()
+
                     if (Build.VERSION.SDK_INT >= 24) {
                         stopForeground(STOP_FOREGROUND_DETACH)
                     } else {
@@ -264,13 +330,18 @@ class ExportForegroundService : Service() {
             )
         } else {
             @Suppress("DEPRECATION")
-            intent.getParcelableArrayListExtra<Uri>(EXTRA_VIDEOS)
+            intent.getParcelableArrayListExtra<Uri>(
+                EXTRA_VIDEOS
+            )
         }
 
         return result ?: emptyList()
     }
 
-    private fun getUri(intent: Intent, key: String): Uri? {
+    private fun getUri(
+        intent: Intent,
+        key: String
+    ): Uri? {
         return if (Build.VERSION.SDK_INT >= 33) {
             intent.getParcelableExtra(key, Uri::class.java)
         } else {
@@ -318,7 +389,10 @@ class ExportForegroundService : Service() {
                 PendingIntent.FLAG_IMMUTABLE
         )
 
-        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(
+            this,
+            CHANNEL_ID
+        )
             .setSmallIcon(android.R.drawable.stat_sys_upload)
             .setContentTitle("BZ Video Logo Editor")
             .setContentText(message)
@@ -332,6 +406,7 @@ class ExportForegroundService : Service() {
                 progress.coerceIn(0, 100),
                 false
             )
+
             builder.addAction(
                 android.R.drawable.ic_menu_close_clear_cancel,
                 "Cancel",
@@ -377,12 +452,13 @@ class ExportForegroundService : Service() {
 
     private fun finishWithMessage(message: String) {
         sendUpdate(message, 0, false)
+        releaseExportWakeLock()
         stopForeground(true)
         stopSelf()
     }
 
     override fun onDestroy() {
-        // Activity closing must not cancel an active export.
+        releaseExportWakeLock()
         super.onDestroy()
     }
 }
