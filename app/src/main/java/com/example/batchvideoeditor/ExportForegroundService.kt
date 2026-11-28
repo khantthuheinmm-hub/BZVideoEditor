@@ -61,6 +61,7 @@ class ExportForegroundService : Service() {
     private var exportManager: BatchExportManager? = null
     private var exportWakeLock: PowerManager.WakeLock? = null
     private var lastNotificationProgress = -1
+    private var lastFailureMessage: String? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -211,6 +212,7 @@ class ExportForegroundService : Service() {
         )
 
         lastNotificationProgress = -1
+        lastFailureMessage = null
 
         sendUpdate(
             "Starting export: ${videos.size} video(s)",
@@ -274,10 +276,19 @@ class ExportForegroundService : Service() {
                     total: Int,
                     message: String
                 ) {
-                    val text = "Video $index failed: $message"
+                    lastFailureMessage =
+                        "Video $index of $total: $message"
+
+                    val text =
+                        "Video $index failed. Details are being saved."
 
                     updateNotification(text, 0, true)
-                    sendUpdate(text, 0, true)
+
+                    sendUpdate(
+                        "EXPORT ERROR — $lastFailureMessage",
+                        0,
+                        true
+                    )
                 }
 
                 override fun onBatchFinished(
@@ -285,13 +296,29 @@ class ExportForegroundService : Service() {
                     failedCount: Int,
                     cancelled: Boolean
                 ) {
-                    val message = if (cancelled) {
+                    val summary = if (cancelled) {
                         "Export cancelled • Saved: $successCount • Failed: $failedCount"
                     } else {
                         "Export completed • Saved: $successCount • Failed: $failedCount"
                     }
 
-                    sendUpdate(message, 100, false)
+                    val details = lastFailureMessage
+
+                    val appMessage = if (
+                        failedCount > 0 && details != null
+                    ) {
+                        "$summary\n\nLAST ERROR DETAILS\n$details"
+                    } else {
+                        summary
+                    }
+
+                    sendUpdate(appMessage, 100, false)
+
+                    val notificationMessage = if (failedCount > 0) {
+                        "$summary • Open app for error details"
+                    } else {
+                        summary
+                    }
 
                     val manager = getSystemService(
                         Context.NOTIFICATION_SERVICE
@@ -299,7 +326,11 @@ class ExportForegroundService : Service() {
 
                     manager.notify(
                         NOTIFICATION_ID,
-                        buildNotification(message, 100, false)
+                        buildNotification(
+                            notificationMessage,
+                            100,
+                            false
+                        )
                     )
 
                     exportManager?.release()
