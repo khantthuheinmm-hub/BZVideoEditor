@@ -1,3 +1,5 @@
+@file:OptIn(androidx.media3.common.util.UnstableApi::class)
+
 package com.example.batchvideoeditor
 
 import android.content.ContentValues
@@ -23,21 +25,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/**
- * Sequential Media3 batch exporter.
- *
- * This first engine version transcodes each selected video to MP4 and saves
- * successful results to the device's Movies/BZVideoEditor folder.
- * Logo/text overlays are intentionally not applied in this class yet.
- */
+/** Sequential Media3 batch exporter with logo, ticker and watermark overlays. */
 class BatchExportManager(
     context: Context,
-    private val callback: Callback
+    private val callback: Callback,
+    private val overlayConfig: VideoOverlayConfig = VideoOverlayConfig()
 ) {
     interface Callback {
         fun onBatchStarted(total: Int)
@@ -53,6 +49,7 @@ class BatchExportManager(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var transformer: Transformer? = null
+    private var activeOverlayFactory: VideoOverlayFactory? = null
     private var progressJob: Job? = null
     private var sources: List<Uri> = emptyList()
     private var currentIndex = 0
@@ -63,7 +60,7 @@ class BatchExportManager(
     private var currentOutput: File? = null
 
     fun start(videoUris: List<Uri>) {
-        if (transformer != null || videoUris.isEmpty()) return
+        if (finished || transformer != null || videoUris.isEmpty()) return
 
         sources = videoUris.take(100)
         currentIndex = 0
@@ -77,17 +74,20 @@ class BatchExportManager(
     }
 
     fun cancel() {
-        if (finished || transformer == null) return
+        if (finished) return
         cancelled = true
         progressJob?.cancel()
         transformer?.cancel()
         transformer = null
+        activeOverlayFactory?.close()
+        activeOverlayFactory = null
         currentOutput?.delete()
         currentOutput = null
         finishBatch()
     }
 
     private fun exportNext() {
+        if (finished) return
         if (cancelled || currentIndex >= sources.size) {
             finishBatch()
             return
@@ -108,17 +108,22 @@ class BatchExportManager(
                 composition: androidx.media3.transformer.Composition,
                 exportResult: ExportResult
             ) {
+                if (finished || cancelled) return
                 progressJob?.cancel()
                 transformer = null
+                activeOverlayFactory?.close()
+                activeOverlayFactory = null
 
                 scope.launch {
                     try {
                         val saved = withContext(Dispatchers.IO) {
                             saveToGallery(output, index)
                         }
+                        if (finished || cancelled) return@launch
                         successCount++
                         callback.onVideoSaved(index, sources.size, saved)
                     } catch (error: Exception) {
+                        if (finished || cancelled) return@launch
                         failedCount++
                         callback.onVideoFailed(
                             index,
@@ -127,9 +132,11 @@ class BatchExportManager(
                         )
                     } finally {
                         output.delete()
-                        currentOutput = null
-                        currentIndex++
-                        exportNext()
+                        if (currentOutput == output) currentOutput = null
+                        if (!finished && !cancelled) {
+                            currentIndex++
+                            exportNext()
+                        }
                     }
                 }
             }
@@ -139,10 +146,13 @@ class BatchExportManager(
                 exportResult: ExportResult,
                 exportException: ExportException
             ) {
+                if (finished || cancelled) return
                 progressJob?.cancel()
                 transformer = null
+                activeOverlayFactory?.close()
+                activeOverlayFactory = null
                 output.delete()
-                currentOutput = null
+                if (currentOutput == output) currentOutput = null
                 failedCount++
                 callback.onVideoFailed(
                     index,
@@ -155,19 +165,24 @@ class BatchExportManager(
         }
 
         try {
+            activeOverlayFactory = VideoOverlayFactory.create(appContext, overlayConfig)
+            val editedItem = EditedMediaItem.Builder(
+                MediaItem.fromUri(source)
+            )
+                .setEffects(activeOverlayFactory!!.asMedia3Effects())
+                .build()
+
             val newTransformer = Transformer.Builder(appContext)
                 .addListener(listener)
                 .build()
 
             transformer = newTransformer
-            val editedItem = EditedMediaItem.Builder(
-                MediaItem.fromUri(source)
-            ).build()
-
             newTransformer.start(editedItem, output.absolutePath)
             watchProgress(newTransformer, index)
         } catch (error: Exception) {
             transformer = null
+            activeOverlayFactory?.close()
+            activeOverlayFactory = null
             output.delete()
             currentOutput = null
             failedCount++
@@ -185,7 +200,7 @@ class BatchExportManager(
         progressJob?.cancel()
         progressJob = scope.launch {
             val holder = ProgressHolder()
-            while (isActive && transformer === activeTransformer && !cancelled) {
+            while (isActive && transformer === activeTransformer && !cancelled && !finished) {
                 val state = activeTransformer.getProgress(holder)
                 if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
                     callback.onProgress(
@@ -204,16 +219,9 @@ class BatchExportManager(
             throw IllegalStateException("Exported file is empty.")
         }
 
-        val stamp = SimpleDateFormat(
-            "yyyyMMdd_HHmmss",
-            Locale.US
-        ).format(Date())
-
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val values = ContentValues().apply {
-            put(
-                MediaStore.Video.Media.DISPLAY_NAME,
-                "BZVideo_${stamp}_$index.mp4"
-            )
+            put(MediaStore.Video.Media.DISPLAY_NAME, "BZVideo_${stamp}_$index.mp4")
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 put(
@@ -225,9 +233,7 @@ class BatchExportManager(
         }
 
         val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            MediaStore.Video.Media.getContentUri(
-                MediaStore.VOLUME_EXTERNAL_PRIMARY
-            )
+            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         } else {
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI
         }
@@ -264,19 +270,24 @@ class BatchExportManager(
         finished = true
         progressJob?.cancel()
         transformer = null
+        activeOverlayFactory?.close()
+        activeOverlayFactory = null
         currentOutput?.delete()
         currentOutput = null
         callback.onBatchFinished(successCount, failedCount, cancelled)
     }
 
     fun release() {
-        if (!finished && transformer != null) {
+        if (!finished) {
             cancelled = true
             transformer?.cancel()
         }
         progressJob?.cancel()
+        activeOverlayFactory?.close()
+        activeOverlayFactory = null
         scope.cancel()
         currentOutput?.delete()
+        currentOutput = null
         transformer = null
     }
 }
