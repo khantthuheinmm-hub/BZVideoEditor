@@ -86,7 +86,6 @@ fun EditorApp() {
     var watermarkFixedPosition by remember { mutableStateOf("Bottom right") }
     var watermarkSpeed by remember { mutableFloatStateOf(5f) }
 
-    // Output FPS selection
     var outputFrameRate by remember { mutableStateOf("Original") }
 
     var status by remember {
@@ -183,6 +182,7 @@ fun EditorApp() {
         }
     }
 
+    // Select multiple videos from Gallery / Photo Picker.
     val videoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(100)
     ) { uris ->
@@ -196,8 +196,9 @@ fun EditorApp() {
         }
     }
 
+    // Select one logo image from Gallery / Photo Picker.
     val logoPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
+        ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
             try {
@@ -206,6 +207,7 @@ fun EditorApp() {
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             } catch (_: Exception) {
+                // Photo Picker may provide temporary access.
             }
 
             logoUri = uri
@@ -213,8 +215,9 @@ fun EditorApp() {
         }
     }
 
+    // Select one Intro / Outro image from Gallery / Photo Picker.
     val introOutroPhotoPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
+        ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
             try {
@@ -223,6 +226,7 @@ fun EditorApp() {
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             } catch (_: Exception) {
+                // Photo Picker may provide temporary access.
             }
 
             introOutroPhotoUri = uri
@@ -298,7 +302,11 @@ fun EditorApp() {
 
                         Button(
                             onClick = {
-                                logoPicker.launch(arrayOf("image/*"))
+                                logoPicker.launch(
+                                    PickVisualMediaRequest(
+                                        ActivityResultContracts.PickVisualMedia.ImageOnly
+                                    )
+                                )
                             },
                             modifier = Modifier.fillMaxWidth(),
                             enabled = !isExporting
@@ -376,7 +384,11 @@ fun EditorApp() {
 
                         Button(
                             onClick = {
-                                introOutroPhotoPicker.launch(arrayOf("image/*"))
+                                introOutroPhotoPicker.launch(
+                                    PickVisualMediaRequest(
+                                        ActivityResultContracts.PickVisualMedia.ImageOnly
+                                    )
+                                )
                             },
                             modifier = Modifier.fillMaxWidth(),
                             enabled = !isExporting
@@ -672,8 +684,6 @@ fun EditorApp() {
 
                 item {
                     PanelCard {
-
-                        // FPS selection UI
                         Text(
                             "Output frame rate",
                             fontWeight = FontWeight.SemiBold
@@ -915,7 +925,6 @@ private fun startBackgroundExport(
             introOutroDurationSeconds
         )
 
-        // Send selected FPS to ExportForegroundService
         putExtra(
             ExportForegroundService.EXTRA_OUTPUT_FPS,
             outputFrameRate
