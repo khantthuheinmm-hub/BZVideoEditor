@@ -100,8 +100,14 @@ class VideoOverlayFactory private constructor(
                     ) * 1.5f
 
                     val settings = StaticOverlaySettings.Builder()
-                        .setBackgroundFrameAnchor(anchors[0], anchors[1])
-                        .setOverlayFrameAnchor(anchors[2], anchors[3])
+                        .setBackgroundFrameAnchor(
+                            anchors[0],
+                            anchors[1]
+                        )
+                        .setOverlayFrameAnchor(
+                            anchors[2],
+                            anchors[3]
+                        )
                         .setScale(scale, scale)
                         .build()
 
@@ -124,16 +130,28 @@ class VideoOverlayFactory private constructor(
                     position = config.tickerPosition,
                     mode = "Ticker",
                     direction = config.tickerDirection,
-                    travelSeconds = config.tickerRepeatSeconds.coerceIn(2f, 300f),
-                    repeatCount = config.tickerRepeatCount.coerceIn(0, 100),
-                    intervalSeconds = config.tickerIntervalSeconds.coerceIn(0f, 60f),
+                    travelSeconds = config.tickerRepeatSeconds.coerceIn(
+                        2f,
+                        300f
+                    ),
+                    repeatCount = config.tickerRepeatCount.coerceIn(
+                        0,
+                        100
+                    ),
+                    intervalSeconds = config.tickerIntervalSeconds.coerceIn(
+                        0f,
+                        60f
+                    ),
                     alpha = 1f,
                     outline = config.tickerStyle == "Outline",
                     fixedPosition = "Center"
                 )
             }
 
-            if (config.watermarkEnabled && config.watermarkText.isNotBlank()) {
+            if (
+                config.watermarkEnabled &&
+                config.watermarkText.isNotBlank()
+            ) {
                 overlays += MovingTextOverlay(
                     text = config.watermarkText,
                     sizePx = (
@@ -144,7 +162,10 @@ class VideoOverlayFactory private constructor(
                     position = "Center",
                     mode = config.watermarkMotion,
                     direction = "Right to left",
-                    travelSeconds = config.watermarkRepeatSeconds.coerceIn(1f, 120f),
+                    travelSeconds = config.watermarkRepeatSeconds.coerceIn(
+                        1f,
+                        120f
+                    ),
                     repeatCount = 0,
                     intervalSeconds = 0f,
                     alpha = 0.78f,
@@ -156,7 +177,10 @@ class VideoOverlayFactory private constructor(
             return VideoOverlayFactory(overlays, bitmaps)
         }
 
-        private fun decodeLogo(context: Context, uri: Uri): Bitmap? {
+        private fun decodeLogo(
+            context: Context,
+            uri: Uri
+        ): Bitmap? {
             return try {
                 context.contentResolver.openInputStream(uri)?.use {
                     BitmapFactory.decodeStream(it)
@@ -258,40 +282,49 @@ private class MovingTextOverlay(
         presentationTimeUs: Long
     ): OverlaySettings {
 
-        val seconds = presentationTimeUs.coerceAtLeast(0L) / 1_000_000.0
+        val seconds =
+            presentationTimeUs.coerceAtLeast(0L) / 1_000_000.0
 
         val textWidth = estimateTextHalfWidth()
-        val horizontalLimit = (1f - textWidth).coerceIn(0.05f, 0.95f)
+        val horizontalLimit =
+            (1f - textWidth).coerceIn(0.05f, 0.95f)
         val verticalLimit = 0.82f
 
         var x = 0f
         var y = 0f
+        var overlayAnchorX = 0f
         var visibleAlpha = alpha
 
         when (mode) {
 
-            // Complete one full crossing before repeating.
             "Ticker" -> {
-                val travel = travelSeconds.coerceAtLeast(0.5f).toDouble()
-                val interval = intervalSeconds.coerceAtLeast(0f).toDouble()
+                val travel =
+                    travelSeconds.coerceAtLeast(0.5f).toDouble()
+                val interval =
+                    intervalSeconds.coerceAtLeast(0f).toDouble()
                 val cycleDuration = travel + interval
 
-                val cycleIndex = floor(seconds / cycleDuration).toInt()
-                val localTime = seconds - cycleIndex * cycleDuration
+                val cycleIndex =
+                    floor(seconds / cycleDuration).toInt()
+                val localTime =
+                    seconds - cycleIndex * cycleDuration
 
-                val finished = repeatCount > 0 && cycleIndex >= repeatCount
+                val finished =
+                    repeatCount > 0 && cycleIndex >= repeatCount
 
                 if (finished || localTime >= travel) {
                     visibleAlpha = 0f
                 } else {
-                    val progress = (localTime / travel).toFloat().coerceIn(0f, 1f)
+                    val progress = (
+                        localTime / travel
+                    ).toFloat().coerceIn(0f, 1f)
 
                     if (direction == "Left to right") {
-                        x = -1f - textWidth +
-                            progress * (2f + textWidth * 2f)
+                        x = -1f + progress * 2f
+                        overlayAnchorX = 1f - progress * 2f
                     } else {
-                        x = 1f + textWidth -
-                            progress * (2f + textWidth * 2f)
+                        x = 1f - progress * 2f
+                        overlayAnchorX = -1f + progress * 2f
                     }
 
                     y = when (position) {
@@ -302,65 +335,74 @@ private class MovingTextOverlay(
                 }
             }
 
-            // Fixed position: 3 x 3 grid.
             "Fixed" -> {
                 val point = fixedAnchor(fixedPosition)
                 x = point[0]
                 y = point[1]
             }
 
-            // Corner to corner: hold at each corner for the selected time.
             "Corner to Corner" -> {
-                val step = travelSeconds.coerceAtLeast(0.5f).toDouble()
-                val cornerIndex = floor(seconds / step).toInt() % 4
+                val step =
+                    travelSeconds.coerceAtLeast(0.5f).toDouble()
+                val cornerIndex =
+                    floor(seconds / step).toInt() % 4
                 val point = cornerAnchor(cornerIndex)
 
                 x = point[0] * horizontalLimit
                 y = point[1] * verticalLimit
             }
 
-            // Smooth horizontal movement and return.
             "Horizontal" -> {
-                val cycle = (seconds / travelSeconds.coerceAtLeast(0.5f)) % 1.0
+                val cycle = (
+                    seconds / travelSeconds.coerceAtLeast(0.5f)
+                ) % 1.0
                 val wave = sin(cycle * 2.0 * PI).toFloat()
 
                 x = wave * horizontalLimit
                 y = 0f
             }
 
-            // Smooth vertical movement and return.
             "Vertical" -> {
-                val cycle = (seconds / travelSeconds.coerceAtLeast(0.5f)) % 1.0
+                val cycle = (
+                    seconds / travelSeconds.coerceAtLeast(0.5f)
+                ) % 1.0
                 val wave = sin(cycle * 2.0 * PI).toFloat()
 
                 x = 0f
                 y = wave * verticalLimit
             }
 
-            // Diagonal movement from corner to corner and back.
             "Diagonal" -> {
-                val cycle = (seconds / travelSeconds.coerceAtLeast(0.5f)) % 1.0
+                val cycle = (
+                    seconds / travelSeconds.coerceAtLeast(0.5f)
+                ) % 1.0
                 val wave = sin(cycle * 2.0 * PI).toFloat()
 
                 x = wave * horizontalLimit
                 y = -wave * verticalLimit
             }
 
-            // Bounce around the visible video area.
             else -> {
-                val cycle = (seconds / travelSeconds.coerceAtLeast(0.5f)) % 1.0
+                val cycle = (
+                    seconds / travelSeconds.coerceAtLeast(0.5f)
+                ) % 1.0
 
-                x = sin(cycle * 2.0 * PI).toFloat() * horizontalLimit
-                y = cos(cycle * 2.0 * PI).toFloat() * verticalLimit
+                x =
+                    sin(cycle * 2.0 * PI).toFloat() * horizontalLimit
+                y =
+                    cos(cycle * 2.0 * PI).toFloat() * verticalLimit
             }
         }
 
         return StaticOverlaySettings.Builder()
             .setBackgroundFrameAnchor(
-                x.coerceIn(-1f - textWidth, 1f + textWidth),
-                y.coerceIn(-0.9f, 0.9f)
+                x.coerceIn(-1f, 1f),
+                y.coerceIn(-1f, 1f)
             )
-            .setOverlayFrameAnchor(0f, 0f)
+            .setOverlayFrameAnchor(
+                overlayAnchorX.coerceIn(-1f, 1f),
+                0f
+            )
             .setAlphaScale(visibleAlpha)
             .build()
     }
@@ -372,6 +414,7 @@ private class MovingTextOverlay(
         }
 
         val widthPx = paint.measureText(text)
+
         return (widthPx / 2000f).coerceIn(0.03f, 0.85f)
     }
 
