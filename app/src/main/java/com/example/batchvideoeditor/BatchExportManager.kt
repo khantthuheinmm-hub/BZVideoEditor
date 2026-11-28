@@ -10,7 +10,9 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
 import androidx.media3.common.MediaItem
+import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
@@ -35,12 +37,34 @@ class BatchExportManager(
     private val callback: Callback,
     private val overlayConfig: VideoOverlayConfig = VideoOverlayConfig()
 ) {
+
     interface Callback {
         fun onBatchStarted(total: Int)
-        fun onVideoStarted(index: Int, total: Int, source: Uri)
-        fun onProgress(index: Int, total: Int, percent: Int)
-        fun onVideoSaved(index: Int, total: Int, savedUri: Uri)
-        fun onVideoFailed(index: Int, total: Int, message: String)
+
+        fun onVideoStarted(
+            index: Int,
+            total: Int,
+            source: Uri
+        )
+
+        fun onProgress(
+            index: Int,
+            total: Int,
+            percent: Int
+        )
+
+        fun onVideoSaved(
+            index: Int,
+            total: Int,
+            savedUri: Uri
+        )
+
+        fun onVideoFailed(
+            index: Int,
+            total: Int,
+            message: String
+        )
+
         fun onBatchFinished(
             successCount: Int,
             failedCount: Int,
@@ -50,6 +74,7 @@ class BatchExportManager(
 
     private val appContext = context.applicationContext
     private val resolver = appContext.contentResolver
+
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.Main.immediate
     )
@@ -67,9 +92,12 @@ class BatchExportManager(
     private var currentOutput: File? = null
 
     fun start(videoUris: List<Uri>) {
-        if (finished || transformer != null || videoUris.isEmpty()) return
+        if (finished || transformer != null || videoUris.isEmpty()) {
+            return
+        }
 
         sources = videoUris.take(100)
+
         currentIndex = 0
         successCount = 0
         failedCount = 0
@@ -77,6 +105,7 @@ class BatchExportManager(
         finished = false
 
         callback.onBatchStarted(sources.size)
+
         exportNext()
     }
 
@@ -84,6 +113,7 @@ class BatchExportManager(
         if (finished) return
 
         cancelled = true
+
         progressJob?.cancel()
 
         transformer?.cancel()
@@ -100,6 +130,7 @@ class BatchExportManager(
 
     private fun describeError(error: Throwable): String {
         val details = mutableListOf<String>()
+
         var current: Throwable? = error
         var depth = 0
 
@@ -107,6 +138,7 @@ class BatchExportManager(
             val name = current.javaClass.simpleName.ifBlank {
                 current.javaClass.name
             }
+
             val message = current.message?.trim()
 
             details += if (message.isNullOrBlank()) {
@@ -122,6 +154,21 @@ class BatchExportManager(
         return details.joinToString(" <- ").take(1800)
     }
 
+    private fun createIntroOutroPhotoItem(
+        photoUri: Uri,
+        durationMs: Long
+    ): EditedMediaItem {
+
+        val imageMediaItem = MediaItem.Builder()
+            .setUri(photoUri)
+            .setImageDurationMs(durationMs)
+            .build()
+
+        return EditedMediaItem.Builder(imageMediaItem)
+            .setFrameRate(30)
+            .build()
+    }
+
     private fun exportNext() {
         if (finished) return
 
@@ -133,7 +180,11 @@ class BatchExportManager(
         val index = currentIndex + 1
         val source = sources[currentIndex]
 
-        callback.onVideoStarted(index, sources.size, source)
+        callback.onVideoStarted(
+            index,
+            sources.size,
+            source
+        )
 
         val output = File(
             appContext.cacheDir,
@@ -145,7 +196,7 @@ class BatchExportManager(
         val listener = object : Transformer.Listener {
 
             override fun onCompleted(
-                composition: androidx.media3.transformer.Composition,
+                composition: Composition,
                 exportResult: ExportResult
             ) {
                 if (finished || cancelled) return
@@ -162,9 +213,12 @@ class BatchExportManager(
                             saveToGallery(output, index)
                         }
 
-                        if (finished || cancelled) return@launch
+                        if (finished || cancelled) {
+                            return@launch
+                        }
 
                         successCount++
+
                         callback.onVideoSaved(
                             index,
                             sources.size,
@@ -172,7 +226,10 @@ class BatchExportManager(
                         )
 
                     } catch (error: Exception) {
-                        if (finished || cancelled) return@launch
+
+                        if (finished || cancelled) {
+                            return@launch
+                        }
 
                         Log.e(
                             "BZVideoExport",
@@ -189,6 +246,7 @@ class BatchExportManager(
                         )
 
                     } finally {
+
                         output.delete()
 
                         if (currentOutput == output) {
@@ -204,7 +262,7 @@ class BatchExportManager(
             }
 
             override fun onError(
-                composition: androidx.media3.transformer.Composition,
+                composition: Composition,
                 exportResult: ExportResult,
                 exportException: ExportException
             ) {
@@ -237,20 +295,25 @@ class BatchExportManager(
                 )
 
                 currentIndex++
+
                 exportNext()
             }
         }
 
         try {
+
             activeOverlayFactory = VideoOverlayFactory.create(
                 appContext,
                 overlayConfig
             )
 
+            // Existing video with logo, scrolling text and watermark.
             val editedItem = EditedMediaItem.Builder(
                 MediaItem.fromUri(source)
             )
-                .setEffects(activeOverlayFactory!!.asMedia3Effects())
+                .setEffects(
+                    activeOverlayFactory!!.asMedia3Effects()
+                )
                 .build()
 
             val newTransformer = Transformer.Builder(appContext)
@@ -259,14 +322,79 @@ class BatchExportManager(
 
             transformer = newTransformer
 
-            newTransformer.start(
-                editedItem,
-                output.absolutePath
+            val photoUri = overlayConfig.introOutroPhotoUri
+            val photoPosition = overlayConfig.introOutroPosition
+
+            val useIntroOutro =
+                photoUri != null && photoPosition != "Off"
+
+            if (!useIntroOutro) {
+
+                // Original export method when intro/outro is disabled.
+                newTransformer.start(
+                    editedItem,
+                    output.absolutePath
+                )
+
+            } else {
+
+                val durationMs =
+                    overlayConfig.introOutroDurationSeconds
+                        .coerceIn(1, 15) * 1000L
+
+                val sequenceItems = mutableListOf<EditedMediaItem>()
+
+                // Add photo at the beginning.
+                if (
+                    photoPosition == "Start" ||
+                    photoPosition == "Both"
+                ) {
+                    sequenceItems.add(
+                        createIntroOutroPhotoItem(
+                            photoUri!!,
+                            durationMs
+                        )
+                    )
+                }
+
+                // Add the original video with its overlays.
+                sequenceItems.add(editedItem)
+
+                // Add photo at the end.
+                if (
+                    photoPosition == "End" ||
+                    photoPosition == "Both"
+                ) {
+                    sequenceItems.add(
+                        createIntroOutroPhotoItem(
+                            photoUri!!,
+                            durationMs
+                        )
+                    )
+                }
+
+                val sequence =
+                    EditedMediaItemSequence.withAudioAndVideoFrom(
+                        sequenceItems
+                    )
+
+                val composition = Composition.Builder(
+                    sequence
+                ).build()
+
+                newTransformer.start(
+                    composition,
+                    output.absolutePath
+                )
+            }
+
+            watchProgress(
+                newTransformer,
+                index
             )
 
-            watchProgress(newTransformer, index)
-
         } catch (error: Exception) {
+
             Log.e(
                 "BZVideoExport",
                 "Could not start export for video $index",
@@ -290,6 +418,7 @@ class BatchExportManager(
             )
 
             currentIndex++
+
             exportNext()
         }
     }
@@ -301,6 +430,7 @@ class BatchExportManager(
         progressJob?.cancel()
 
         progressJob = scope.launch {
+
             val holder = ProgressHolder()
 
             while (
@@ -309,9 +439,12 @@ class BatchExportManager(
                 !cancelled &&
                 !finished
             ) {
+
                 val state = activeTransformer.getProgress(holder)
 
-                if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
+                if (
+                    state == Transformer.PROGRESS_STATE_AVAILABLE
+                ) {
                     callback.onProgress(
                         index,
                         sources.size,
@@ -324,9 +457,15 @@ class BatchExportManager(
         }
     }
 
-    private fun saveToGallery(file: File, index: Int): Uri {
+    private fun saveToGallery(
+        file: File,
+        index: Int
+    ): Uri {
+
         if (!file.exists() || file.length() <= 0L) {
-            throw IllegalStateException("Exported file is empty.")
+            throw IllegalStateException(
+                "Exported file is empty."
+            )
         }
 
         val stamp = SimpleDateFormat(
@@ -335,6 +474,7 @@ class BatchExportManager(
         ).format(Date())
 
         val values = ContentValues().apply {
+
             put(
                 MediaStore.Video.Media.DISPLAY_NAME,
                 "BZVideo_${stamp}_$index.mp4"
@@ -346,6 +486,7 @@ class BatchExportManager(
             )
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+
                 put(
                     MediaStore.Video.Media.RELATIVE_PATH,
                     Environment.DIRECTORY_MOVIES + "/BZVideoEditor"
@@ -358,21 +499,32 @@ class BatchExportManager(
             }
         }
 
-        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            MediaStore.Video.Media.getContentUri(
-                MediaStore.VOLUME_EXTERNAL_PRIMARY
-            )
-        } else {
-            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-        }
+        val collection =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
 
-        val destination = resolver.insert(collection, values)
-            ?: throw IllegalStateException(
-                "Gallery could not create the output file."
-            )
+                MediaStore.Video.Media.getContentUri(
+                    MediaStore.VOLUME_EXTERNAL_PRIMARY
+                )
+
+            } else {
+
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            }
+
+        val destination = resolver.insert(
+            collection,
+            values
+        ) ?: throw IllegalStateException(
+            "Gallery could not create the output file."
+        )
 
         try {
-            resolver.openOutputStream(destination, "w").use { output ->
+
+            resolver.openOutputStream(
+                destination,
+                "w"
+            ).use { output ->
+
                 if (output == null) {
                     throw IllegalStateException(
                         "Could not open Gallery output stream."
@@ -380,14 +532,20 @@ class BatchExportManager(
                 }
 
                 FileInputStream(file).use { input ->
+
                     val buffer = ByteArray(256 * 1024)
 
                     while (true) {
+
                         val bytesRead = input.read(buffer)
 
                         if (bytesRead < 0) break
 
-                        output.write(buffer, 0, bytesRead)
+                        output.write(
+                            buffer,
+                            0,
+                            bytesRead
+                        )
                     }
 
                     output.flush()
@@ -395,8 +553,12 @@ class BatchExportManager(
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+
                 val completedValues = ContentValues().apply {
-                    put(MediaStore.Video.Media.IS_PENDING, 0)
+                    put(
+                        MediaStore.Video.Media.IS_PENDING,
+                        0
+                    )
                 }
 
                 resolver.update(
@@ -410,7 +572,13 @@ class BatchExportManager(
             return destination
 
         } catch (error: Exception) {
-            resolver.delete(destination, null, null)
+
+            resolver.delete(
+                destination,
+                null,
+                null
+            )
+
             throw error
         }
     }
@@ -437,6 +605,7 @@ class BatchExportManager(
     }
 
     fun release() {
+
         if (!finished) {
             cancelled = true
             transformer?.cancel()
