@@ -15,6 +15,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -29,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -43,6 +45,7 @@ private val Accent = Color(0xFF7C5CFF)
 private val Muted = Color(0xFF9AA6B2)
 
 class MainActivity : ComponentActivity() {
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -54,6 +57,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun EditorApp() {
+
     val context = LocalContext.current
 
     var selectedVideos by remember {
@@ -140,10 +144,15 @@ fun EditorApp() {
         mutableStateOf<Bitmap?>(null)
     }
 
+    // Notification permission
     val notificationPermissionLauncher =
         rememberLauncherForActivityResult(
             ActivityResultContracts.RequestPermission()
-        ) { }
+        ) { granted ->
+            if (!granted) {
+                status = "Notification permission denied. Export can still run, but notification visibility may be limited."
+            }
+        }
 
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= 33) {
@@ -153,33 +162,34 @@ fun EditorApp() {
         }
     }
 
-    // Load logo preview off the main thread.
+    // Load logo preview on background thread
     LaunchedEffect(logoUri) {
+
         val uri = logoUri
 
         logoBitmap = if (uri == null) {
             null
         } else {
             withContext(Dispatchers.IO) {
-                try {
-                    context.contentResolver.openInputStream(uri)?.use {
-                        BitmapFactory.decodeStream(it)
-                    }
-                } catch (_: Exception) {
-                    null
-                }
+                loadLogoPreview(context, uri)
             }
         }
     }
 
-    // Receive progress updates from the foreground service.
+    // Receive export updates from foreground service
     DisposableEffect(context) {
+
         val receiver = object : BroadcastReceiver() {
+
             override fun onReceive(
                 receiverContext: Context?,
                 intent: Intent?
             ) {
-                if (intent?.action != ExportForegroundService.BROADCAST_UPDATE) {
+
+                if (
+                    intent?.action !=
+                    ExportForegroundService.BROADCAST_UPDATE
+                ) {
                     return
                 }
 
@@ -206,12 +216,15 @@ fun EditorApp() {
         )
 
         if (Build.VERSION.SDK_INT >= 33) {
+
             context.registerReceiver(
                 receiver,
                 filter,
                 Context.RECEIVER_NOT_EXPORTED
             )
+
         } else {
+
             @Suppress("DEPRECATION")
             context.registerReceiver(receiver, filter)
         }
@@ -224,31 +237,13 @@ fun EditorApp() {
         }
     }
 
+    // Video picker: Android Photo Picker
     val videoPicker = rememberLauncherForActivityResult(
-    ActivityResultContracts.PickMultipleVisualMedia(100)
-) { uris ->
-    if (!isExporting) {
-        val limited = uris.take(100)
+        ActivityResultContracts.PickMultipleVisualMedia(100)
+    ) { uris ->
 
-        limited.forEach { uri ->
-            try {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            } catch (_: Exception) {
-            }
-        }
-
-        selectedVideos = limited
-        status = if (limited.isEmpty()) {
-            "No videos selected."
-        } else {
-            "${limited.size} video(s) selected."
-        }
-    }
-} { uris ->
         if (!isExporting) {
+
             val limited = uris.take(100)
 
             limited.forEach { uri ->
@@ -258,6 +253,7 @@ fun EditorApp() {
                         Intent.FLAG_GRANT_READ_URI_PERMISSION
                     )
                 } catch (_: Exception) {
+                    // Some picker providers do not support persistable access.
                 }
             }
 
@@ -271,10 +267,13 @@ fun EditorApp() {
         }
     }
 
+    // Logo image picker
     val logoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
+
         if (uri != null) {
+
             try {
                 context.contentResolver.takePersistableUriPermission(
                     uri,
@@ -297,6 +296,7 @@ fun EditorApp() {
             onSurface = Color.White
         )
     ) {
+
         Scaffold(
             containerColor = Bg
         ) { padding ->
@@ -309,14 +309,18 @@ fun EditorApp() {
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
 
+                // HEADER
                 item {
+
                     Row(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+
                         Surface(
                             color = Accent,
                             shape = RoundedCornerShape(14.dp)
                         ) {
+
                             Icon(
                                 Icons.Default.Movie,
                                 contentDescription = null,
@@ -330,6 +334,7 @@ fun EditorApp() {
                         Column(
                             modifier = Modifier.weight(1f)
                         ) {
+
                             Text(
                                 "BZ VIDEO",
                                 fontSize = 21.sp,
@@ -347,6 +352,7 @@ fun EditorApp() {
                             color = Color(0xFF202A36),
                             shape = RoundedCornerShape(50)
                         ) {
+
                             Text(
                                 "EDITOR",
                                 modifier = Modifier.padding(
@@ -361,18 +367,23 @@ fun EditorApp() {
                     }
                 }
 
+                // LOGO DESIGN
                 item {
                     SectionTitle("01  LOGO DESIGN")
                 }
 
                 item {
+
                     PanelCard {
+
                         Row(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+
                             Column(
                                 modifier = Modifier.weight(1f)
                             ) {
+
                                 Text(
                                     "Logo overlay",
                                     fontWeight = FontWeight.SemiBold
@@ -405,15 +416,19 @@ fun EditorApp() {
                             modifier = Modifier.fillMaxWidth(),
                             enabled = !isExporting
                         ) {
+
                             Icon(
                                 Icons.Default.Image,
                                 contentDescription = null
                             )
+
                             Spacer(Modifier.width(8.dp))
+
                             Text("Choose logo image")
                         }
 
                         if (logoBitmap != null) {
+
                             Text(
                                 "Selected logo preview",
                                 color = Muted,
@@ -430,14 +445,14 @@ fun EditorApp() {
                                     ),
                                 contentAlignment = Alignment.Center
                             ) {
+
                                 Image(
                                     bitmap = logoBitmap!!.asImageBitmap(),
                                     contentDescription = "Selected logo preview",
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(130.dp)
-                                    ,
-                                    contentScale = androidx.compose.ui.layout.ContentScale.Fit
+                                        .height(130.dp),
+                                    contentScale = ContentScale.Fit
                                 )
                             }
 
@@ -455,6 +470,7 @@ fun EditorApp() {
                         }
 
                         if (logoEnabled) {
+
                             Text("Logo position")
 
                             ChoiceChips(
@@ -489,12 +505,15 @@ fun EditorApp() {
                     }
                 }
 
+                // SCROLLING TEXT
                 item {
                     SectionTitle("02  SCROLLING TEXT")
                 }
 
                 item {
+
                     PanelCard {
+
                         ToggleRow(
                             title = "Scrolling text",
                             subtitle = "Moving text overlay",
@@ -506,6 +525,7 @@ fun EditorApp() {
                         )
 
                         if (tickerEnabled) {
+
                             OutlinedTextField(
                                 value = tickerText,
                                 onValueChange = {
@@ -600,12 +620,15 @@ fun EditorApp() {
                     }
                 }
 
+                // WATERMARK
                 item {
                     SectionTitle("03  WATERMARK")
                 }
 
                 item {
+
                     PanelCard {
+
                         ToggleRow(
                             title = "Transparent watermark",
                             subtitle = "Outline text without a solid background",
@@ -617,6 +640,7 @@ fun EditorApp() {
                         )
 
                         if (watermarkEnabled) {
+
                             OutlinedTextField(
                                 value = watermarkText,
                                 onValueChange = {
@@ -681,18 +705,23 @@ fun EditorApp() {
                     }
                 }
 
+                // VIDEO SELECTION
                 item {
                     SectionTitle("04  BATCH VIDEOS")
                 }
 
                 item {
+
                     PanelCard {
+
                         Row(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+
                             Column(
                                 modifier = Modifier.weight(1f)
                             ) {
+
                                 Text(
                                     "Selected videos",
                                     fontWeight = FontWeight.SemiBold
@@ -715,20 +744,30 @@ fun EditorApp() {
 
                         Button(
                             onClick = {
-                                videoPicker.launch(arrayOf("video/*"))
+                                videoPicker.launch(
+                                    PickVisualMediaRequest(
+                                        ActivityResultContracts
+                                            .PickVisualMedia
+                                            .VideoOnly
+                                    )
+                                )
                             },
                             modifier = Modifier.fillMaxWidth(),
                             enabled = !isExporting
                         ) {
+
                             Icon(
                                 Icons.Default.Add,
                                 contentDescription = null
                             )
+
                             Spacer(Modifier.width(8.dp))
+
                             Text("Select videos")
                         }
 
                         if (selectedVideos.isNotEmpty()) {
+
                             OutlinedButton(
                                 onClick = {
                                     selectedVideos = emptyList()
@@ -749,12 +788,15 @@ fun EditorApp() {
                     }
                 }
 
+                // EXPORT
                 item {
                     SectionTitle("05  EXPORT")
                 }
 
                 item {
+
                     PanelCard {
+
                         Text(
                             status,
                             color = Muted,
@@ -762,8 +804,9 @@ fun EditorApp() {
                         )
 
                         if (isExporting) {
+
                             LinearProgressIndicator(
-                                progress = { exportProgress.coerceIn(0f, 1f) },
+                                progress = exportProgress.coerceIn(0f, 1f),
                                 modifier = Modifier.fillMaxWidth()
                             )
 
@@ -775,35 +818,52 @@ fun EditorApp() {
 
                             OutlinedButton(
                                 onClick = {
-                                    val cancelIntent = Intent(
-                                        context,
-                                        ExportForegroundService::class.java
-                                    ).apply {
-                                        action = ExportForegroundService.ACTION_CANCEL
-                                    }
-
-                                    context.startService(cancelIntent)
+                                    cancelBackgroundExport(context)
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
+
                                 Icon(
                                     Icons.Default.Close,
                                     contentDescription = null
                                 )
+
                                 Spacer(Modifier.width(8.dp))
+
                                 Text("Cancel export")
                             }
+
                         } else {
+
                             Button(
                                 onClick = {
+
+                                    val hasLogo =
+                                        logoEnabled && logoUri != null
+
+                                    val hasTicker =
+                                        tickerEnabled && tickerText.isNotBlank()
+
+                                    val hasWatermark =
+                                        watermarkEnabled &&
+                                        watermarkText.isNotBlank()
+
                                     if (selectedVideos.isEmpty()) {
-                                        status = "Select at least one video first."
+
+                                        status =
+                                            "Select at least one video first."
+
                                     } else if (
-                                        logoEnabled && logoUri == null &&
-                                        !tickerEnabled && !watermarkEnabled
+                                        !hasLogo &&
+                                        !hasTicker &&
+                                        !hasWatermark
                                     ) {
-                                        status = "Choose a logo or enable an overlay."
+
+                                        status =
+                                            "Choose a logo or enable an overlay."
+
                                     } else {
+
                                         startBackgroundExport(
                                             context = context,
                                             videos = selectedVideos,
@@ -816,7 +876,9 @@ fun EditorApp() {
                                             tickerDirection = tickerDirection,
                                             tickerPosition = tickerPosition,
                                             tickerSpeed = tickerSpeed,
-                                            tickerColor = tickerColor(tickerColorName),
+                                            tickerColor = tickerColor(
+                                                tickerColorName
+                                            ),
                                             tickerStyle = tickerStyle,
                                             watermarkEnabled = watermarkEnabled,
                                             watermarkText = watermarkText,
@@ -827,17 +889,22 @@ fun EditorApp() {
 
                                         isExporting = true
                                         exportProgress = 0f
-                                        status = "Starting background export..."
+                                        status =
+                                            "Starting background export..."
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth(),
-                                enabled = selectedVideos.isNotEmpty() && !isExporting
+                                enabled = selectedVideos.isNotEmpty() &&
+                                        !isExporting
                             ) {
+
                                 Icon(
                                     Icons.Default.AutoAwesome,
                                     contentDescription = null
                                 )
+
                                 Spacer(Modifier.width(8.dp))
+
                                 Text("Start batch export")
                             }
                         }
@@ -850,7 +917,9 @@ fun EditorApp() {
                     }
                 }
 
+                // FOOTER
                 item {
+
                     Text(
                         "BZ VIDEO LOGO EDITOR • VERSION 1.0.0",
                         color = Muted,
@@ -865,6 +934,47 @@ fun EditorApp() {
     }
 }
 
+// LOGO PREVIEW LOADER
+private fun loadLogoPreview(
+    context: Context,
+    uri: Uri
+): Bitmap? {
+
+    return try {
+
+        val bounds = BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
+        }
+
+        context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, bounds)
+        }
+
+        val maxDimension = 1200
+
+        var sampleSize = 1
+
+        while (
+            bounds.outWidth / sampleSize > maxDimension ||
+            bounds.outHeight / sampleSize > maxDimension
+        ) {
+            sampleSize *= 2
+        }
+
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+        }
+
+        context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, options)
+        }
+
+    } catch (_: Exception) {
+        null
+    }
+}
+
+// START BACKGROUND EXPORT
 private fun startBackgroundExport(
     context: Context,
     videos: List<Uri>,
@@ -885,10 +995,12 @@ private fun startBackgroundExport(
     watermarkMotion: String,
     watermarkSpeed: Float
 ) {
+
     val intent = Intent(
         context,
         ExportForegroundService::class.java
     ).apply {
+
         action = ExportForegroundService.ACTION_START
 
         putParcelableArrayListExtra(
@@ -896,34 +1008,116 @@ private fun startBackgroundExport(
             ArrayList(videos)
         )
 
-        putExtra(ExportForegroundService.EXTRA_LOGO_URI, logoUri)
-        putExtra(ExportForegroundService.EXTRA_LOGO_ENABLED, logoEnabled)
-        putExtra(ExportForegroundService.EXTRA_LOGO_POSITION, logoPosition)
-        putExtra(ExportForegroundService.EXTRA_LOGO_SCALE, logoScale)
+        putExtra(
+            ExportForegroundService.EXTRA_LOGO_URI,
+            logoUri
+        )
 
-        putExtra(ExportForegroundService.EXTRA_TICKER_ENABLED, tickerEnabled)
-        putExtra(ExportForegroundService.EXTRA_TICKER_TEXT, tickerText)
-        putExtra(ExportForegroundService.EXTRA_TICKER_DIRECTION, tickerDirection)
-        putExtra(ExportForegroundService.EXTRA_TICKER_POSITION, tickerPosition)
-        putExtra(ExportForegroundService.EXTRA_TICKER_REPEAT, tickerSpeed)
-        putExtra(ExportForegroundService.EXTRA_TICKER_COLOR, tickerColor)
-        putExtra(ExportForegroundService.EXTRA_TICKER_STYLE, tickerStyle)
+        putExtra(
+            ExportForegroundService.EXTRA_LOGO_ENABLED,
+            logoEnabled
+        )
 
-        putExtra(ExportForegroundService.EXTRA_WATERMARK_ENABLED, watermarkEnabled)
-        putExtra(ExportForegroundService.EXTRA_WATERMARK_TEXT, watermarkText)
-        putExtra(ExportForegroundService.EXTRA_WATERMARK_SIZE, watermarkSize)
-        putExtra(ExportForegroundService.EXTRA_WATERMARK_MOTION, watermarkMotion)
-        putExtra(ExportForegroundService.EXTRA_WATERMARK_REPEAT, watermarkSpeed)
+        putExtra(
+            ExportForegroundService.EXTRA_LOGO_POSITION,
+            logoPosition
+        )
+
+        putExtra(
+            ExportForegroundService.EXTRA_LOGO_SCALE,
+            logoScale
+        )
+
+        putExtra(
+            ExportForegroundService.EXTRA_TICKER_ENABLED,
+            tickerEnabled
+        )
+
+        putExtra(
+            ExportForegroundService.EXTRA_TICKER_TEXT,
+            tickerText
+        )
+
+        putExtra(
+            ExportForegroundService.EXTRA_TICKER_DIRECTION,
+            tickerDirection
+        )
+
+        putExtra(
+            ExportForegroundService.EXTRA_TICKER_POSITION,
+            tickerPosition
+        )
+
+        putExtra(
+            ExportForegroundService.EXTRA_TICKER_REPEAT,
+            tickerSpeed
+        )
+
+        putExtra(
+            ExportForegroundService.EXTRA_TICKER_COLOR,
+            tickerColor
+        )
+
+        putExtra(
+            ExportForegroundService.EXTRA_TICKER_STYLE,
+            tickerStyle
+        )
+
+        putExtra(
+            ExportForegroundService.EXTRA_WATERMARK_ENABLED,
+            watermarkEnabled
+        )
+
+        putExtra(
+            ExportForegroundService.EXTRA_WATERMARK_TEXT,
+            watermarkText
+        )
+
+        putExtra(
+            ExportForegroundService.EXTRA_WATERMARK_SIZE,
+            watermarkSize
+        )
+
+        putExtra(
+            ExportForegroundService.EXTRA_WATERMARK_MOTION,
+            watermarkMotion
+        )
+
+        putExtra(
+            ExportForegroundService.EXTRA_WATERMARK_REPEAT,
+            watermarkSpeed
+        )
     }
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        ContextCompat.startForegroundService(context, intent)
+
+        ContextCompat.startForegroundService(
+            context,
+            intent
+        )
+
     } else {
+
         context.startService(intent)
     }
 }
 
+// CANCEL BACKGROUND EXPORT
+private fun cancelBackgroundExport(context: Context) {
+
+    val intent = Intent(
+        context,
+        ExportForegroundService::class.java
+    ).apply {
+        action = ExportForegroundService.ACTION_CANCEL
+    }
+
+    context.startService(intent)
+}
+
+// TICKER COLOR
 private fun tickerColor(name: String): Int {
+
     return when (name) {
         "Yellow" -> AndroidColor.YELLOW
         "Red" -> AndroidColor.RED
@@ -934,6 +1128,7 @@ private fun tickerColor(name: String): Int {
     }
 }
 
+// TOGGLE ROW
 @Composable
 private fun ToggleRow(
     title: String,
@@ -942,13 +1137,20 @@ private fun ToggleRow(
     enabled: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
+
     Row(
         verticalAlignment = Alignment.CenterVertically
     ) {
+
         Column(
             modifier = Modifier.weight(1f)
         ) {
-            Text(title, fontWeight = FontWeight.SemiBold)
+
+            Text(
+                title,
+                fontWeight = FontWeight.SemiBold
+            )
+
             Text(
                 subtitle,
                 color = Muted,
@@ -964,8 +1166,10 @@ private fun ToggleRow(
     }
 }
 
+// SECTION TITLE
 @Composable
 private fun SectionTitle(text: String) {
+
     Text(
         text = text,
         color = Color(0xFFB9A9FF),
@@ -974,15 +1178,18 @@ private fun SectionTitle(text: String) {
     )
 }
 
+// PANEL CARD
 @Composable
 private fun PanelCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
+
     Surface(
         color = Panel,
         shape = RoundedCornerShape(18.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
+
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -991,6 +1198,7 @@ private fun PanelCard(
     }
 }
 
+// CHOICE CHIPS
 @Composable
 private fun ChoiceChips(
     options: List<String>,
@@ -998,14 +1206,19 @@ private fun ChoiceChips(
     enabled: Boolean = true,
     onSelect: (String) -> Unit
 ) {
+
     Column(
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
+
         options.chunked(3).forEach { rowOptions ->
+
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+
                 rowOptions.forEach { option ->
+
                     FilterChip(
                         selected = selected == option,
                         onClick = {
