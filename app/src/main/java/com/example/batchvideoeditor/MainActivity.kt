@@ -86,6 +86,9 @@ fun EditorApp() {
     var watermarkFixedPosition by remember { mutableStateOf("Bottom right") }
     var watermarkSpeed by remember { mutableFloatStateOf(5f) }
 
+    // Output FPS selection
+    var outputFrameRate by remember { mutableStateOf("Original") }
+
     var status by remember {
         mutableStateOf("Choose a logo, intro/outro photo, or select videos to begin.")
     }
@@ -669,6 +672,31 @@ fun EditorApp() {
 
                 item {
                     PanelCard {
+
+                        // FPS selection UI
+                        Text(
+                            "Output frame rate",
+                            fontWeight = FontWeight.SemiBold
+                        )
+
+                        ChoiceChips(
+                            listOf("Original", "30 FPS", "60 FPS"),
+                            outputFrameRate,
+                            !isExporting
+                        ) {
+                            outputFrameRate = it
+                        }
+
+                        Text(
+                            when (outputFrameRate) {
+                                "30 FPS" -> "Export at a maximum of 30 frames per second."
+                                "60 FPS" -> "Export at a maximum of 60 frames per second."
+                                else -> "Keep the source video's original frame rate."
+                            },
+                            color = Muted,
+                            fontSize = 11.sp
+                        )
+
                         Text(status, color = Muted, fontSize = 12.sp)
 
                         if (isExporting) {
@@ -736,7 +764,12 @@ fun EditorApp() {
                                                 watermarkSpeed = watermarkSpeed,
                                                 introOutroPhotoUri = introOutroPhotoUri,
                                                 introOutroPosition = introOutroPosition,
-                                                introOutroDurationSeconds = introOutroDurationSeconds
+                                                introOutroDurationSeconds = introOutroDurationSeconds,
+                                                outputFrameRate = when (outputFrameRate) {
+                                                    "30 FPS" -> 30
+                                                    "60 FPS" -> 60
+                                                    else -> 0
+                                                }
                                             )
                                             isExporting = true
                                             exportProgress = 0f
@@ -830,7 +863,8 @@ private fun startBackgroundExport(
     watermarkSpeed: Float,
     introOutroPhotoUri: Uri?,
     introOutroPosition: String,
-    introOutroDurationSeconds: Int
+    introOutroDurationSeconds: Int,
+    outputFrameRate: Int
 ) {
     val intent = Intent(
         context,
@@ -879,6 +913,12 @@ private fun startBackgroundExport(
         putExtra(
             ExportForegroundService.EXTRA_INTRO_OUTRO_DURATION,
             introOutroDurationSeconds
+        )
+
+        // Send selected FPS to ExportForegroundService
+        putExtra(
+            ExportForegroundService.EXTRA_OUTPUT_FPS,
+            outputFrameRate
         )
     }
 
