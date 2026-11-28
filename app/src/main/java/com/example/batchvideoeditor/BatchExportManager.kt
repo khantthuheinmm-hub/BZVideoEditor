@@ -38,7 +38,6 @@ import java.io.FileInputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.math.max
 import kotlin.math.min
 
 class BatchExportManager(
@@ -102,8 +101,17 @@ class BatchExportManager(
     private var currentOutput: File? = null
     private var normalizedPhotoFile: File? = null
 
+    // ---------------------------------------------------------
+    // START BATCH
+    // ---------------------------------------------------------
+
     fun start(videoUris: List<Uri>) {
-        if (finished || transformer != null || videoUris.isEmpty()) {
+
+        if (
+            finished ||
+            transformer != null ||
+            videoUris.isEmpty()
+        ) {
             return
         }
 
@@ -120,12 +128,18 @@ class BatchExportManager(
         exportNext()
     }
 
+    // ---------------------------------------------------------
+    // CANCEL
+    // ---------------------------------------------------------
+
     fun cancel() {
+
         if (finished) return
 
         cancelled = true
 
         progressJob?.cancel()
+        progressJob = null
 
         transformer?.cancel()
         transformer = null
@@ -136,19 +150,27 @@ class BatchExportManager(
         currentOutput?.delete()
         currentOutput = null
 
-        normalizedPhotoFile?.delete()
-        normalizedPhotoFile = null
+        cleanupNormalizedPhoto()
 
         finishBatch()
     }
 
+    // ---------------------------------------------------------
+    // ERROR DESCRIPTION
+    // ---------------------------------------------------------
+
     private fun describeError(error: Throwable): String {
+
         val details = mutableListOf<String>()
 
         var current: Throwable? = error
         var depth = 0
 
-        while (current != null && depth < 5) {
+        while (
+            current != null &&
+            depth < 5
+        ) {
+
             val name = current.javaClass.simpleName.ifBlank {
                 current.javaClass.name
             }
@@ -168,15 +190,35 @@ class BatchExportManager(
         return details.joinToString(" <- ").take(1800)
     }
 
+    // ---------------------------------------------------------
+    // VIDEO DIMENSIONS
+    // ---------------------------------------------------------
+
     /**
-     * Reads the source video's actual dimensions.
-     * Rotation metadata is also considered.
+     * Reads the actual displayed dimensions of the source video.
+     *
+     * Rotation metadata is considered.
+     *
+     * Example:
+     * 1920 x 1080 landscape = 1920 x 1080
+     * 1080 x 1920 portrait rotated = 1920 x 1080
+     *
+     * The returned dimensions are used by VideoOverlayFactory
+     * to calculate resolution-relative overlay sizes.
      */
-    private fun getVideoDimensions(videoUri: Uri): Pair<Int, Int> {
+
+    private fun getVideoDimensions(
+        videoUri: Uri
+    ): Pair<Int, Int> {
+
         val retriever = MediaMetadataRetriever()
 
         try {
-            retriever.setDataSource(appContext, videoUri)
+
+            retriever.setDataSource(
+                appContext,
+                videoUri
+            )
 
             val width = retriever.extractMetadata(
                 MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH
@@ -190,49 +232,63 @@ class BatchExportManager(
                 MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION
             )?.toIntOrNull() ?: 0
 
-            if (width <= 0 || height <= 0) {
+            if (
+                width <= 0 ||
+                height <= 0
+            ) {
+
                 throw IllegalStateException(
                     "Could not read the original video resolution."
                 )
             }
 
             return if (
-                rotation == 90 || rotation == 270 ||
-                rotation == -90 || rotation == -270
+                rotation == 90 ||
+                rotation == 270 ||
+                rotation == -90 ||
+                rotation == -270
             ) {
+
                 Pair(height, width)
+
             } else {
+
                 Pair(width, height)
             }
 
         } finally {
+
             retriever.release()
         }
     }
+
+    // ---------------------------------------------------------
+    // RESOLUTION MATCHED INTRO / OUTRO PHOTO
+    // ---------------------------------------------------------
 
     /**
      * Decodes the selected photo at a reasonable sample size,
      * then fits it into the source video's dimensions.
      *
-     * The photo keeps its original aspect ratio.
-     * Empty areas are filled with black instead of stretching
-     * or cropping the photo.
+     * The original photo aspect ratio is preserved.
+     * Empty areas are filled with black.
      */
+
     private fun createResolutionMatchedPhoto(
-        videoUri: Uri,
+        targetWidth: Int,
+        targetHeight: Int,
         photoUri: Uri,
         index: Int
     ): File {
-
-        val (targetWidth, targetHeight) =
-            getVideoDimensions(videoUri)
 
         val bounds = BitmapFactory.Options().apply {
             inJustDecodeBounds = true
         }
 
         resolver.openInputStream(photoUri).use { input ->
+
             if (input == null) {
+
                 throw IllegalStateException(
                     "Could not open the selected photo."
                 )
@@ -245,24 +301,32 @@ class BatchExportManager(
             )
         }
 
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+        if (
+            bounds.outWidth <= 0 ||
+            bounds.outHeight <= 0
+        ) {
+
             throw IllegalStateException(
                 "The selected photo could not be decoded."
             )
         }
 
         val sampleOptions = BitmapFactory.Options().apply {
+
             inSampleSize = calculateInSampleSize(
                 bounds.outWidth,
                 bounds.outHeight,
                 targetWidth,
                 targetHeight
             )
+
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
 
         val decodedBitmap = resolver.openInputStream(photoUri).use {
+
             if (it == null) {
+
                 throw IllegalStateException(
                     "Could not read the selected photo."
                 )
@@ -273,6 +337,7 @@ class BatchExportManager(
                 null,
                 sampleOptions
             )
+
         } ?: throw IllegalStateException(
             "Could not decode the selected photo."
         )
@@ -281,6 +346,7 @@ class BatchExportManager(
         var outputFile: File? = null
 
         try {
+
             outputBitmap = Bitmap.createBitmap(
                 targetWidth,
                 targetHeight,
@@ -310,7 +376,8 @@ class BatchExportManager(
             )
 
             val paint = Paint(
-                Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
+                Paint.ANTI_ALIAS_FLAG or
+                    Paint.FILTER_BITMAP_FLAG
             )
 
             canvas.drawBitmap(
@@ -327,6 +394,7 @@ class BatchExportManager(
             )
 
             val saved = outputFile.outputStream().use { stream ->
+
                 outputBitmap.compress(
                     Bitmap.CompressFormat.JPEG,
                     95,
@@ -334,7 +402,11 @@ class BatchExportManager(
                 )
             }
 
-            if (!saved || outputFile.length() <= 0L) {
+            if (
+                !saved ||
+                outputFile.length() <= 0L
+            ) {
+
                 throw IllegalStateException(
                     "Could not create the resolution-matched photo."
                 )
@@ -343,14 +415,28 @@ class BatchExportManager(
             return outputFile
 
         } catch (error: Exception) {
+
             outputFile?.delete()
+
             throw error
 
         } finally {
-            decodedBitmap.recycle()
-            outputBitmap?.recycle()
+
+            if (!decodedBitmap.isRecycled) {
+                decodedBitmap.recycle()
+            }
+
+            outputBitmap?.let {
+                if (!it.isRecycled) {
+                    it.recycle()
+                }
+            }
         }
     }
+
+    // ---------------------------------------------------------
+    // BITMAP SAMPLE SIZE
+    // ---------------------------------------------------------
 
     private fun calculateInSampleSize(
         sourceWidth: Int,
@@ -368,11 +454,16 @@ class BatchExportManager(
             halfWidth / sampleSize >= targetWidth &&
             halfHeight / sampleSize >= targetHeight
         ) {
+
             sampleSize *= 2
         }
 
         return sampleSize.coerceAtLeast(1)
     }
+
+    // ---------------------------------------------------------
+    // INTRO / OUTRO MEDIA ITEM
+    // ---------------------------------------------------------
 
     private fun createIntroOutroPhotoItem(
         photoFile: File,
@@ -389,8 +480,14 @@ class BatchExportManager(
             .build()
     }
 
+    // ---------------------------------------------------------
+    // CLEANUP PHOTO
+    // ---------------------------------------------------------
+
     private fun cleanupNormalizedPhoto() {
+
         normalizedPhotoFile?.let {
+
             if (it.exists()) {
                 it.delete()
             }
@@ -399,10 +496,19 @@ class BatchExportManager(
         normalizedPhotoFile = null
     }
 
+    // ---------------------------------------------------------
+    // EXPORT NEXT VIDEO
+    // ---------------------------------------------------------
+
     private fun exportNext() {
+
         if (finished) return
 
-        if (cancelled || currentIndex >= sources.size) {
+        if (
+            cancelled ||
+            currentIndex >= sources.size
+        ) {
+
             finishBatch()
             return
         }
@@ -425,13 +531,25 @@ class BatchExportManager(
 
         val listener = object : Transformer.Listener {
 
+            // -------------------------------------------------
+            // EXPORT COMPLETED
+            // -------------------------------------------------
+
             override fun onCompleted(
                 composition: Composition,
                 exportResult: ExportResult
             ) {
-                if (finished || cancelled) return
+
+                if (
+                    finished ||
+                    cancelled
+                ) {
+                    return
+                }
 
                 progressJob?.cancel()
+                progressJob = null
+
                 transformer = null
 
                 activeOverlayFactory?.close()
@@ -440,12 +558,21 @@ class BatchExportManager(
                 cleanupNormalizedPhoto()
 
                 scope.launch {
+
                     try {
+
                         val saved = withContext(Dispatchers.IO) {
-                            saveToGallery(output, index)
+
+                            saveToGallery(
+                                output,
+                                index
+                            )
                         }
 
-                        if (finished || cancelled) {
+                        if (
+                            finished ||
+                            cancelled
+                        ) {
                             return@launch
                         }
 
@@ -459,7 +586,10 @@ class BatchExportManager(
 
                     } catch (error: Exception) {
 
-                        if (finished || cancelled) {
+                        if (
+                            finished ||
+                            cancelled
+                        ) {
                             return@launch
                         }
 
@@ -485,22 +615,39 @@ class BatchExportManager(
                             currentOutput = null
                         }
 
-                        if (!finished && !cancelled) {
+                        if (
+                            !finished &&
+                            !cancelled
+                        ) {
+
                             currentIndex++
+
                             exportNext()
                         }
                     }
                 }
             }
 
+            // -------------------------------------------------
+            // EXPORT ERROR
+            // -------------------------------------------------
+
             override fun onError(
                 composition: Composition,
                 exportResult: ExportResult,
                 exportException: ExportException
             ) {
-                if (finished || cancelled) return
+
+                if (
+                    finished ||
+                    cancelled
+                ) {
+                    return
+                }
 
                 progressJob?.cancel()
+                progressJob = null
+
                 transformer = null
 
                 activeOverlayFactory?.close()
@@ -534,14 +681,45 @@ class BatchExportManager(
             }
         }
 
+        // -----------------------------------------------------
+        // START EXPORT
+        // -----------------------------------------------------
+
         try {
 
+            /*
+             * IMPORTANT:
+             *
+             * Read the actual resolution of THIS video.
+             *
+             * Do not use a fixed 1920 x 1080 size.
+             *
+             * This allows VideoOverlayFactory to scale:
+             * - Logo
+             * - Scrolling text
+             * - Watermark
+             *
+             * according to the current video's resolution.
+             */
+
+            val (videoWidth, videoHeight) =
+                getVideoDimensions(source)
+
+            // -------------------------------------------------
+            // CREATE RESOLUTION-AWARE OVERLAY FACTORY
+            // -------------------------------------------------
+
             activeOverlayFactory = VideoOverlayFactory.create(
-                appContext,
-                overlayConfig
+                context = appContext,
+                config = overlayConfig,
+                videoWidth = videoWidth,
+                videoHeight = videoHeight
             )
 
-            // Original video with logo, scrolling text and watermark.
+            // -------------------------------------------------
+            // ORIGINAL VIDEO + OVERLAYS
+            // -------------------------------------------------
+
             val editedItem = EditedMediaItem.Builder(
                 MediaItem.fromUri(source)
             )
@@ -556,15 +734,23 @@ class BatchExportManager(
 
             transformer = newTransformer
 
+            // -------------------------------------------------
+            // INTRO / OUTRO SETTINGS
+            // -------------------------------------------------
+
             val photoUri = overlayConfig.introOutroPhotoUri
             val photoPosition = overlayConfig.introOutroPosition
 
             val useIntroOutro =
-                photoUri != null && photoPosition != "Off"
+                photoUri != null &&
+                    photoPosition != "Off"
+
+            // -------------------------------------------------
+            // NORMAL EXPORT
+            // -------------------------------------------------
 
             if (!useIntroOutro) {
 
-                // Keep the original export path when disabled.
                 newTransformer.start(
                     editedItem,
                     output.absolutePath
@@ -572,25 +758,39 @@ class BatchExportManager(
 
             } else {
 
+                // -------------------------------------------------
+                // INTRO / OUTRO DURATION
+                // -------------------------------------------------
+
                 val durationMs =
                     overlayConfig.introOutroDurationSeconds
                         .coerceIn(1, 15) * 1000L
 
-                // Match the photo to THIS video's resolution.
+                // -------------------------------------------------
+                // MATCH PHOTO TO CURRENT VIDEO RESOLUTION
+                // -------------------------------------------------
+
                 val matchedPhoto = createResolutionMatchedPhoto(
-                    source,
-                    photoUri!!,
-                    index
+                    targetWidth = videoWidth,
+                    targetHeight = videoHeight,
+                    photoUri = photoUri!!,
+                    index = index
                 )
 
                 normalizedPhotoFile = matchedPhoto
 
-                val sequenceItems = mutableListOf<EditedMediaItem>()
+                val sequenceItems =
+                    mutableListOf<EditedMediaItem>()
+
+                // -------------------------------------------------
+                // INTRO PHOTO
+                // -------------------------------------------------
 
                 if (
                     photoPosition == "Start" ||
                     photoPosition == "Both"
                 ) {
+
                     sequenceItems.add(
                         createIntroOutroPhotoItem(
                             matchedPhoto,
@@ -599,13 +799,21 @@ class BatchExportManager(
                     )
                 }
 
-                // Original video remains in the middle.
+                // -------------------------------------------------
+                // ORIGINAL VIDEO
+                // -------------------------------------------------
+
                 sequenceItems.add(editedItem)
+
+                // -------------------------------------------------
+                // OUTRO PHOTO
+                // -------------------------------------------------
 
                 if (
                     photoPosition == "End" ||
                     photoPosition == "Both"
                 ) {
+
                     sequenceItems.add(
                         createIntroOutroPhotoItem(
                             matchedPhoto,
@@ -613,6 +821,10 @@ class BatchExportManager(
                         )
                     )
                 }
+
+                // -------------------------------------------------
+                // CREATE COMPOSITION
+                // -------------------------------------------------
 
                 val sequence =
                     EditedMediaItemSequence.withAudioAndVideoFrom(
@@ -629,6 +841,10 @@ class BatchExportManager(
                 )
             }
 
+            // -------------------------------------------------
+            // WATCH EXPORT PROGRESS
+            // -------------------------------------------------
+
             watchProgress(
                 newTransformer,
                 index
@@ -641,6 +857,9 @@ class BatchExportManager(
                 "Could not start export for video $index",
                 error
             )
+
+            progressJob?.cancel()
+            progressJob = null
 
             transformer = null
 
@@ -666,10 +885,15 @@ class BatchExportManager(
         }
     }
 
+    // ---------------------------------------------------------
+    // EXPORT PROGRESS
+    // ---------------------------------------------------------
+
     private fun watchProgress(
         activeTransformer: Transformer,
         index: Int
     ) {
+
         progressJob?.cancel()
 
         progressJob = scope.launch {
@@ -688,6 +912,7 @@ class BatchExportManager(
                 if (
                     state == Transformer.PROGRESS_STATE_AVAILABLE
                 ) {
+
                     callback.onProgress(
                         index,
                         sources.size,
@@ -700,12 +925,20 @@ class BatchExportManager(
         }
     }
 
+    // ---------------------------------------------------------
+    // SAVE VIDEO TO GALLERY
+    // ---------------------------------------------------------
+
     private fun saveToGallery(
         file: File,
         index: Int
     ): Uri {
 
-        if (!file.exists() || file.length() <= 0L) {
+        if (
+            !file.exists() ||
+            file.length() <= 0L
+        ) {
+
             throw IllegalStateException(
                 "Exported file is empty."
             )
@@ -769,6 +1002,7 @@ class BatchExportManager(
             ).use { output ->
 
                 if (output == null) {
+
                     throw IllegalStateException(
                         "Could not open Gallery output stream."
                     )
@@ -798,6 +1032,7 @@ class BatchExportManager(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
 
                 val completedValues = ContentValues().apply {
+
                     put(
                         MediaStore.Video.Media.IS_PENDING,
                         0
@@ -826,12 +1061,19 @@ class BatchExportManager(
         }
     }
 
+    // ---------------------------------------------------------
+    // FINISH BATCH
+    // ---------------------------------------------------------
+
     private fun finishBatch() {
+
         if (finished) return
 
         finished = true
 
         progressJob?.cancel()
+        progressJob = null
+
         transformer = null
 
         activeOverlayFactory?.close()
@@ -849,14 +1091,21 @@ class BatchExportManager(
         )
     }
 
+    // ---------------------------------------------------------
+    // RELEASE
+    // ---------------------------------------------------------
+
     fun release() {
 
         if (!finished) {
+
             cancelled = true
+
             transformer?.cancel()
         }
 
         progressJob?.cancel()
+        progressJob = null
 
         activeOverlayFactory?.close()
         activeOverlayFactory = null
