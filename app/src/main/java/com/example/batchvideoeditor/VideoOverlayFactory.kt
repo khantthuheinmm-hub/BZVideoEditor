@@ -6,6 +6,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Typeface
 import android.net.Uri
 import android.text.Spannable
 import android.text.SpannableString
@@ -13,22 +14,22 @@ import android.text.style.AbsoluteSizeSpan
 import android.text.style.BackgroundColorSpan
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
-import android.graphics.Typeface
-import androidx.media3.common.Effects
 import androidx.media3.common.OverlaySettings
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.effect.TextOverlay
 import androidx.media3.effect.TextureOverlay
+import androidx.media3.transformer.Effects
 import java.io.Closeable
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.sin
 
 /**
- * All values are copied from the controls in MainActivity.
- * Positions use the same labels as the current UI.
+ * Configuration copied from the controls in MainActivity.
+ * Positions use the same labels as the UI.
  */
 data class VideoOverlayConfig(
     val logoUri: Uri? = null,
@@ -52,8 +53,8 @@ data class VideoOverlayConfig(
 /**
  * Creates Media3 video effects for one source video.
  *
- * Call createEffects() once for each export. Close the returned object after
- * that export completes or fails, before creating effects for the next video.
+ * Create one factory for each export. Close it after that export completes
+ * or fails, before creating the effects for the next video.
  */
 class VideoOverlayFactory private constructor(
     private val overlays: List<TextureOverlay>,
@@ -61,21 +62,24 @@ class VideoOverlayFactory private constructor(
 ) : Closeable {
 
     fun asMedia3Effects(): Effects {
+        val videoEffects = if (overlays.isEmpty()) {
+            emptyList()
+        } else {
+            listOf(OverlayEffect(overlays))
+        }
+
         return Effects(
             /* audioProcessors = */ emptyList(),
-            /* videoEffects = */ if (overlays.isEmpty()) {
-                emptyList()
-            } else {
-                listOf(OverlayEffect(overlays))
-            }
+            /* videoEffects = */ videoEffects
         )
     }
 
     override fun close() {
-        // BitmapOverlay owns its GL texture; Media3 releases it with the effect.
-        // Recycle only the source bitmap that this factory decoded.
+        // BitmapOverlay owns its GL texture. Recycle only the decoded source bitmap.
         ownedBitmaps.forEach { bitmap ->
-            if (!bitmap.isRecycled) bitmap.recycle()
+            if (!bitmap.isRecycled) {
+                bitmap.recycle()
+            }
         }
     }
 
@@ -86,21 +90,25 @@ class VideoOverlayFactory private constructor(
 
             if (config.logoEnabled && config.logoUri != null) {
                 val bitmap = decodeLogo(context, config.logoUri)
+
                 if (bitmap != null) {
                     bitmaps += bitmap
-                    val (backgroundX, backgroundY, overlayX, overlayY) =
-                        anchorFor(config.logoPosition)
+
+                    val anchors = anchorFor(config.logoPosition)
+                    val scale = (
+                        config.logoScalePercent.coerceIn(3f, 30f) / 100f
+                    ) * 2f
 
                     val settings = StaticOverlaySettings.Builder()
-                        .setBackgroundFrameAnchor(backgroundX, backgroundY)
-                        .setOverlayFrameAnchor(overlayX, overlayY)
-                        .setScale(
-                            (config.logoScalePercent.coerceIn(3f, 30f) / 100f) * 2f,
-                            (config.logoScalePercent.coerceIn(3f, 30f) / 100f) * 2f
-                        )
+                        .setBackgroundFrameAnchor(anchors[0], anchors[1])
+                        .setOverlayFrameAnchor(anchors[2], anchors[3])
+                        .setScale(scale, scale)
                         .build()
 
-                    overlays += BitmapOverlay.createStaticBitmapOverlay(bitmap, settings)
+                    overlays += BitmapOverlay.createStaticBitmapOverlay(
+                        bitmap,
+                        settings
+                    )
                 }
             }
 
@@ -122,7 +130,8 @@ class VideoOverlayFactory private constructor(
                 overlays += MovingTextOverlay(
                     text = config.watermarkText,
                     sizePx = (config.watermarkSizePercent.coerceIn(1f, 12f) * 24f)
-                        .toInt().coerceIn(24, 180),
+                        .toInt()
+                        .coerceIn(24, 180),
                     color = Color.WHITE,
                     backgroundColor = Color.TRANSPARENT,
                     position = "Center",
@@ -170,9 +179,8 @@ private enum class TextMotion {
 }
 
 /**
- * Timestamp-driven text overlay. Media3 asks for a bitmap/settings for each
- * presentation timestamp, so the scrolling/moving text is rendered into
- * the exported frames, not merely shown in the app UI.
+ * Timestamp-driven text overlay. Media3 requests the text and settings for
+ * each presentation timestamp, so the animation is rendered into video frames.
  */
 private class MovingTextOverlay(
     private val text: String,
@@ -188,38 +196,45 @@ private class MovingTextOverlay(
 
     override fun getText(presentationTimeUs: Long): SpannableString {
         val result = SpannableString(text)
-        result.setSpan(
-            AbsoluteSizeSpan(sizePx, true),
-            0,
-            result.length,
-            Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
-        )
-        result.setSpan(
-            ForegroundColorSpan(color),
-            0,
-            result.length,
-            Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
-        )
-        result.setSpan(
-            StyleSpan(Typeface.BOLD),
-            0,
-            result.length,
-            Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
-        )
-        if (backgroundColor != Color.TRANSPARENT) {
+
+        if (result.isNotEmpty()) {
             result.setSpan(
-                BackgroundColorSpan(backgroundColor),
+                AbsoluteSizeSpan(sizePx, true),
                 0,
                 result.length,
                 Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
             )
+            result.setSpan(
+                ForegroundColorSpan(color),
+                0,
+                result.length,
+                Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+            result.setSpan(
+                StyleSpan(Typeface.BOLD),
+                0,
+                result.length,
+                Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+
+            if (backgroundColor != Color.TRANSPARENT) {
+                result.setSpan(
+                    BackgroundColorSpan(backgroundColor),
+                    0,
+                    result.length,
+                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+            }
         }
+
         return result
     }
 
     override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
+        val safeRepeatSeconds = repeatSeconds.coerceAtLeast(0.1f)
         val seconds = presentationTimeUs.coerceAtLeast(0L) / 1_000_000.0
-        val cycle = (seconds / repeatSeconds).let { it - kotlin.math.floor(it) }
+        val rawCycle = seconds / safeRepeatSeconds
+        val cycle = rawCycle - floor(rawCycle)
 
         val x = when (motion) {
             TextMotion.SCROLL -> {
@@ -229,17 +244,23 @@ private class MovingTextOverlay(
                     0.92f - (cycle * 1.84).toFloat()
                 }
             }
-            TextMotion.BOUNCE -> sin(cycle * 2.0 * PI).toFloat() * 0.72f
+
+            TextMotion.BOUNCE -> {
+                sin(cycle * 2.0 * PI).toFloat() * 0.72f
+            }
+
             TextMotion.FIXED -> 0f
         }
 
         val y = when (position) {
             "Top" -> 0.82f
             "Bottom" -> -0.82f
-            else -> if (motion == TextMotion.BOUNCE) {
-                cos(cycle * 2.0 * PI).toFloat() * 0.58f
-            } else {
-                0f
+            else -> {
+                if (motion == TextMotion.BOUNCE) {
+                    cos(cycle * 2.0 * PI).toFloat() * 0.58f
+                } else {
+                    0f
+                }
             }
         }
 
