@@ -741,7 +741,7 @@ private class FrameOverlay(
             scale = safeScale,
             drawBackground = false,
             backgroundColor = Color.TRANSPARENT,
-            alpha = 200
+            alpha = 255
         )
     }
 
