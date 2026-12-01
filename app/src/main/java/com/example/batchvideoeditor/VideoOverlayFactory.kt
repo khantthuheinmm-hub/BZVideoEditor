@@ -65,6 +65,8 @@ class VideoOverlayFactory private constructor(
     private val presentation: Presentation?
 ) : Closeable {
 
+    fun hasVideoEffects(): Boolean = presentation != null || overlays.isNotEmpty()
+
     fun asMedia3Effects(): Effects {
         // FIX: Effects expects List<Effect>, not List<GlEffect>.
         // GlEffect implementations are also Effect instances.
