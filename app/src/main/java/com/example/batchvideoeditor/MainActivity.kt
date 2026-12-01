@@ -87,9 +87,10 @@ fun EditorApp() {
     var watermarkSpeed by remember { mutableFloatStateOf(5f) }
 
     var outputFrameRate by remember { mutableStateOf("Original") }
+    var outputResolution by remember { mutableStateOf("Original") }
 
     var status by remember {
-        mutableStateOf("Choose a logo, intro/outro photo, or select videos to begin.")
+        mutableStateOf("Select videos and configure any optional overlays.")
     }
     var isExporting by remember { mutableStateOf(false) }
     var exportProgress by remember { mutableFloatStateOf(0f) }
@@ -707,6 +708,28 @@ fun EditorApp() {
                             fontSize = 11.sp
                         )
 
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Output resolution",
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        ChoiceChips(
+                            listOf("Original", "1080p", "720p"),
+                            outputResolution,
+                            !isExporting
+                        ) {
+                            outputResolution = it
+                        }
+                        Text(
+                            when (outputResolution) {
+                                "1080p" -> "Limit the shorter video side to 1080 pixels. Smaller videos are not enlarged."
+                                "720p" -> "Limit the shorter video side to 720 pixels. Smaller videos are not enlarged."
+                                else -> "Keep the source video resolution."
+                            },
+                            color = Muted,
+                            fontSize = 11.sp
+                        )
+
                         Text(status, color = Muted, fontSize = 12.sp)
 
                         if (isExporting) {
@@ -727,21 +750,9 @@ fun EditorApp() {
                         } else {
                             Button(
                                 onClick = {
-                                    val hasLogo = logoEnabled && logoUri != null
-                                    val hasTicker = tickerEnabled && tickerText.isNotBlank()
-                                    val hasWatermark =
-                                        watermarkEnabled && watermarkText.isNotBlank()
-                                    val hasIntroOutroPhoto =
-                                        introOutroPhotoUri != null &&
-                                            introOutroPosition != "Off"
-
                                     when {
                                         selectedVideos.isEmpty() ->
                                             status = "Select at least one video first."
-
-                                        !hasLogo && !hasTicker && !hasWatermark &&
-                                            !hasIntroOutroPhoto ->
-                                            status = "Choose a logo, intro/outro photo, or enable an overlay."
 
                                         tickerEnabled && tickerText.isBlank() ->
                                             status = "Enter scrolling text."
@@ -779,7 +790,8 @@ fun EditorApp() {
                                                     "30 FPS" -> 30
                                                     "60 FPS" -> 60
                                                     else -> 0
-                                                }
+                                                },
+                                                outputResolution = outputResolution
                                             )
                                             isExporting = true
                                             exportProgress = 0f
@@ -874,7 +886,8 @@ private fun startBackgroundExport(
     introOutroPhotoUri: Uri?,
     introOutroPosition: String,
     introOutroDurationSeconds: Int,
-    outputFrameRate: Int
+    outputFrameRate: Int,
+    outputResolution: String
 ) {
     val intent = Intent(
         context,
@@ -928,6 +941,10 @@ private fun startBackgroundExport(
         putExtra(
             ExportForegroundService.EXTRA_OUTPUT_FPS,
             outputFrameRate
+        )
+        putExtra(
+            ExportForegroundService.EXTRA_OUTPUT_RESOLUTION,
+            outputResolution
         )
     }
 
