@@ -20,12 +20,14 @@ import android.provider.MediaStore
 import android.util.Log
 import androidx.media3.common.MediaItem
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -167,6 +169,95 @@ class BatchExportManager(
             try { extractor.release() } catch (_: Exception) {}
         }
         return 0L
+    }
+
+    private fun getSourceFrameRate(videoUri: Uri): Int {
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(appContext, videoUri, emptyMap())
+            for (trackIndex in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(trackIndex)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+                if (!mime.startsWith("video/")) continue
+
+                if (format.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+                    return format.getInteger(MediaFormat.KEY_FRAME_RATE)
+                        .coerceIn(1, 120)
+                }
+            }
+        } catch (error: Exception) {
+            Log.w("BZVideoExport", "Could not read source frame rate.", error)
+        } finally {
+            try { extractor.release() } catch (_: Exception) {}
+        }
+        return 30
+    }
+
+    private fun createHighQualityEncoderFactory(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        sourceFrameRate: Int
+    ): DefaultEncoderFactory {
+        val safeWidth = sourceWidth.coerceAtLeast(1)
+        val safeHeight = sourceHeight.coerceAtLeast(1)
+
+        val sourceShortSide = min(safeWidth, safeHeight)
+
+        val requestedShortSide = when (overlayConfig.outputResolution) {
+            "1080p" -> 1080
+            "720p" -> 720
+            else -> sourceShortSide
+        }
+
+        // Match VideoOverlayFactory resolution behavior.
+        // Never upscale the source video.
+        val outputShortSide = min(
+            sourceShortSide,
+            requestedShortSide
+        )
+
+        val scale = outputShortSide.toDouble() /
+            sourceShortSide.toDouble()
+
+        val outputWidth = (safeWidth * scale)
+            .toLong()
+            .coerceAtLeast(1L)
+
+        val outputHeight = (safeHeight * scale)
+            .toLong()
+            .coerceAtLeast(1L)
+
+        val fps = if (selectedFrameRate > 0) {
+            selectedFrameRate
+        } else {
+            sourceFrameRate.coerceIn(1, 120)
+        }
+
+        // Request a higher bitrate to reduce compression artifacts
+        // around logos, transparent watermarks and small overlay text.
+        val requestedBitrate = (
+            outputWidth *
+                outputHeight *
+                fps *
+                0.18
+            )
+            .toLong()
+            .coerceIn(4_000_000L, 50_000_000L)
+            .toInt()
+
+        Log.i(
+            "BZVideoExport",
+            "Encoder request: ${outputWidth}x${outputHeight}, " +
+                "${fps}fps, ${requestedBitrate / 1_000_000f}Mbps"
+        )
+
+        val videoSettings = VideoEncoderSettings.Builder()
+            .setBitrate(requestedBitrate)
+            .build()
+
+        return DefaultEncoderFactory.Builder(appContext)
+            .setRequestedVideoEncoderSettings(videoSettings)
+            .build()
     }
 
     private fun createSynchronizedMediaItem(videoUri: Uri): MediaItem {
@@ -365,6 +456,8 @@ class BatchExportManager(
 
         try {
             val (videoWidth, videoHeight) = getVideoDimensions(source)
+            val sourceFrameRate = getSourceFrameRate(source)
+
             activeOverlayFactory = VideoOverlayFactory.create(
                 context = appContext,
                 config = overlayConfig,
@@ -379,6 +472,7 @@ class BatchExportManager(
             // when the input container/codecs are compatible.
             val overlayFactory = activeOverlayFactory
                 ?: throw IllegalStateException("Could not initialize video effects.")
+
             if (overlayFactory.hasVideoEffects()) {
                 editedBuilder.setEffects(overlayFactory.asMedia3Effects())
             }
@@ -386,11 +480,19 @@ class BatchExportManager(
             if (selectedFrameRate > 0) editedBuilder.setFrameRate(selectedFrameRate)
             val editedItem = editedBuilder.build()
 
-            // Leave MIME types unset so Media3 can preserve the input codecs when possible.
-            // Overlays, scaling, or FPS changes still require the appropriate video processing.
+            // Use a requested high-quality bitrate for video encoding.
+            // Media3 may adjust the request to match device encoder capabilities.
+            val encoderFactory = createHighQualityEncoderFactory(
+                sourceWidth = videoWidth,
+                sourceHeight = videoHeight,
+                sourceFrameRate = sourceFrameRate
+            )
+
             val newTransformer = Transformer.Builder(appContext)
+                .setEncoderFactory(encoderFactory)
                 .addListener(listener)
                 .build()
+
             transformer = newTransformer
 
             val photoUri = overlayConfig.introOutroPhotoUri
