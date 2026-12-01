@@ -15,7 +15,9 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.media3.effect.CanvasOverlay
+import androidx.media3.effect.GlEffect
 import androidx.media3.effect.OverlayEffect
+import androidx.media3.effect.Presentation
 import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Effects
 import java.io.Closeable
@@ -52,19 +54,26 @@ data class VideoOverlayConfig(
     val watermarkSizePercent: Float = 4f,
     val watermarkMotion: String = "Bounce",
     val watermarkFixedPosition: String = "Center",
-    val watermarkRepeatSeconds: Float = 5f
+    val watermarkRepeatSeconds: Float = 5f,
+
+    val outputResolution: String = "Original"
 )
 
 class VideoOverlayFactory private constructor(
     private val overlays: List<TextureOverlay>,
-    private val ownedBitmaps: List<Bitmap>
+    private val ownedBitmaps: List<Bitmap>,
+    private val presentation: Presentation?
 ) : Closeable {
 
     fun asMedia3Effects(): Effects {
-        val videoEffects = if (overlays.isEmpty()) {
-            emptyList()
-        } else {
-            listOf(OverlayEffect(overlays))
+        val videoEffects = mutableListOf<GlEffect>()
+
+        presentation?.let {
+            videoEffects.add(it)
+        }
+
+        if (overlays.isNotEmpty()) {
+            videoEffects.add(OverlayEffect(overlays))
         }
 
         return Effects(
@@ -134,9 +143,35 @@ class VideoOverlayFactory private constructor(
                     emptyList()
                 }
 
+            val sourceShortSide = min(frameWidth, frameHeight)
+
+            val requestedShortSide = when (
+                config.outputResolution
+            ) {
+                "1080p" -> 1080
+                "720p" -> 720
+                else -> sourceShortSide
+            }
+
+            // Never upscale a low-resolution source video.
+            val targetShortSide = min(
+                sourceShortSide,
+                requestedShortSide
+            )
+
+            val presentation =
+                if (targetShortSide < sourceShortSide) {
+                    Presentation.createForShortSide(
+                        targetShortSide.coerceAtLeast(1)
+                    )
+                } else {
+                    null
+                }
+
             return VideoOverlayFactory(
-                overlays,
-                bitmaps
+                overlays = overlays,
+                ownedBitmaps = bitmaps,
+                presentation = presentation
             )
         }
 
@@ -166,11 +201,13 @@ class VideoOverlayFactory private constructor(
                     return null
                 }
 
+                // Keep more source detail than the previous 2048px limit.
+                // This does not invent detail missing from a low-resolution logo.
                 var sampleSize = 1
 
                 while (
-                    bounds.outWidth / sampleSize > 2048 ||
-                    bounds.outHeight / sampleSize > 2048
+                    bounds.outWidth / sampleSize > 4096 ||
+                    bounds.outHeight / sampleSize > 4096
                 ) {
                     sampleSize *= 2
                 }
@@ -179,6 +216,7 @@ class VideoOverlayFactory private constructor(
                     inSampleSize = sampleSize
                     inPreferredConfig = Bitmap.Config.ARGB_8888
                     inScaled = false
+                    inDither = true
                 }
 
                 context.contentResolver
@@ -213,8 +251,12 @@ private class FrameOverlay(
 
     private val logoPaint = Paint(
         Paint.ANTI_ALIAS_FLAG or
-            Paint.FILTER_BITMAP_FLAG
-    )
+            Paint.FILTER_BITMAP_FLAG or
+            Paint.DITHER_FLAG
+    ).apply {
+        isFilterBitmap = true
+        isDither = true
+    }
 
     private val backgroundPaint = Paint(
         Paint.ANTI_ALIAS_FLAG
@@ -269,7 +311,6 @@ private class FrameOverlay(
         width = frameWidth
         height = frameHeight
 
-        // Transparent background for the overlay layer.
         canvas.drawColor(
             Color.TRANSPARENT,
             android.graphics.PorterDuff.Mode.CLEAR
@@ -312,7 +353,6 @@ private class FrameOverlay(
                 .coerceIn(3f, 30f) / 100f
         )
 
-        // Logo width is based on the actual video width.
         var targetWidth = width * percent
 
         val aspectRatio =
@@ -323,8 +363,6 @@ private class FrameOverlay(
 
         var targetHeight = targetWidth / aspectRatio
 
-        // Prevent an extremely tall logo from exceeding
-        // the safe video area.
         val maximumHeight = height * 0.30f
 
         if (targetHeight > maximumHeight) {
@@ -432,13 +470,6 @@ private class FrameOverlay(
             Typeface.BOLD
         )
 
-        /*
-         * Use Android StaticLayout rather than a separate
-         * text-sized GPU texture.
-         *
-         * StaticLayout handles complex scripts and Myanmar
-         * Unicode text shaping through Android's text engine.
-         */
         val desiredWidth = Layout.getDesiredWidth(
             text,
             fillPaint
@@ -586,7 +617,6 @@ private class FrameOverlay(
         val repeatCount = config.tickerRepeatCount
             .coerceIn(0, 100)
 
-        // Repeat count 0 means infinite.
         if (
             repeatCount > 0 &&
             cycleIndex >= repeatCount
@@ -594,7 +624,6 @@ private class FrameOverlay(
             return
         }
 
-        // Wait during the configured interval.
         if (localTime >= travel) {
             return
         }
@@ -605,12 +634,6 @@ private class FrameOverlay(
 
         val textWidth = layouts.width
         val textHeight = layouts.height
-
-        /*
-         * Do not shrink the ticker to fit the screen.
-         * Its full natural width travels across the frame.
-         * The video frame clips only the portion outside it.
-         */
 
         val x = if (
             config.tickerDirection == "Left to right"
@@ -683,18 +706,8 @@ private class FrameOverlay(
         val textWidth = layouts.width.coerceAtLeast(1f)
         val textHeight = layouts.height.coerceAtLeast(1f)
 
-        /*
-         * Fit the complete watermark inside the video.
-         * This scaling applies to the actual drawing,
-         * not just to its position calculation.
-         */
-        val scaleX = (
-            width * 0.90f / textWidth
-        )
-
-        val scaleY = (
-            height * 0.90f / textHeight
-        )
+        val scaleX = width * 0.90f / textWidth
+        val scaleY = height * 0.90f / textHeight
 
         val safeScale = min(
             1f,
@@ -788,7 +801,6 @@ private class FrameOverlay(
             }
         }
 
-        // Clamp the complete rendered text inside the frame.
         val left = (
             centerX - renderedWidth / 2f
         ).coerceIn(
