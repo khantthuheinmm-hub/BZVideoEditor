@@ -19,7 +19,6 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -374,14 +373,22 @@ class BatchExportManager(
             )
 
             val editedBuilder = EditedMediaItem.Builder(createSynchronizedMediaItem(source))
-                .setEffects(activeOverlayFactory!!.asMedia3Effects())
+
+            // Only attach a video effect when an overlay or resolution change is active.
+            // With no edits and original FPS/resolution, Media3 can retain the source streams
+            // when the input container/codecs are compatible.
+            val overlayFactory = activeOverlayFactory
+                ?: throw IllegalStateException("Could not initialize video effects.")
+            if (overlayFactory.hasVideoEffects()) {
+                editedBuilder.setEffects(overlayFactory.asMedia3Effects())
+            }
 
             if (selectedFrameRate > 0) editedBuilder.setFrameRate(selectedFrameRate)
             val editedItem = editedBuilder.build()
 
+            // Leave MIME types unset so Media3 can preserve the input codecs when possible.
+            // Overlays, scaling, or FPS changes still require the appropriate video processing.
             val newTransformer = Transformer.Builder(appContext)
-                .setVideoMimeType(MimeTypes.VIDEO_H264)
-                .setAudioMimeType(MimeTypes.AUDIO_AAC)
                 .addListener(listener)
                 .build()
             transformer = newTransformer
