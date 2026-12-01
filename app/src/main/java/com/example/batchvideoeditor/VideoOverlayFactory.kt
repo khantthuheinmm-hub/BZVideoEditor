@@ -14,8 +14,8 @@ import android.net.Uri
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import androidx.media3.common.Effect
 import androidx.media3.effect.CanvasOverlay
-import androidx.media3.effect.GlEffect
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.TextureOverlay
@@ -66,7 +66,9 @@ class VideoOverlayFactory private constructor(
 ) : Closeable {
 
     fun asMedia3Effects(): Effects {
-        val videoEffects = mutableListOf<GlEffect>()
+        // FIX: Effects expects List<Effect>, not List<GlEffect>.
+        // GlEffect implementations are also Effect instances.
+        val videoEffects = mutableListOf<Effect>()
 
         presentation?.let {
             videoEffects.add(it)
@@ -126,11 +128,7 @@ class VideoOverlayFactory private constructor(
                 config.watermarkText.isNotBlank()
 
             val overlays: List<TextureOverlay> =
-                if (
-                    logo != null ||
-                    hasTicker ||
-                    hasWatermark
-                ) {
+                if (logo != null || hasTicker || hasWatermark) {
                     listOf(
                         FrameOverlay(
                             config = config,
@@ -153,7 +151,8 @@ class VideoOverlayFactory private constructor(
                 else -> sourceShortSide
             }
 
-            // Never upscale a low-resolution source video.
+            // Never upscale or downscale when Original is selected.
+            // 1080p/720p only reduce resolution when source is larger.
             val targetShortSide = min(
                 sourceShortSide,
                 requestedShortSide
@@ -201,8 +200,7 @@ class VideoOverlayFactory private constructor(
                     return null
                 }
 
-                // Keep more source detail than the previous 2048px limit.
-                // This does not invent detail missing from a low-resolution logo.
+                // Preserve high-resolution logo source data.
                 var sampleSize = 1
 
                 while (
@@ -234,10 +232,6 @@ class VideoOverlayFactory private constructor(
         }
     }
 }
-
-// ============================================================
-// FULL FRAME OVERLAY
-// ============================================================
 
 private class FrameOverlay(
     private val config: VideoOverlayConfig,
@@ -298,18 +292,12 @@ private class FrameOverlay(
         val height: Float
     )
 
-    private var tickerLayouts: TextLayouts? = null
-    private var watermarkLayouts: TextLayouts? = null
-
     override fun onDraw(
         canvas: Canvas,
         presentationTimeUs: Long
     ) {
-        val frameWidth = canvas.width.coerceAtLeast(1)
-        val frameHeight = canvas.height.coerceAtLeast(1)
-
-        width = frameWidth
-        height = frameHeight
+        width = canvas.width.coerceAtLeast(1)
+        height = canvas.height.coerceAtLeast(1)
 
         canvas.drawColor(
             Color.TRANSPARENT,
@@ -322,42 +310,29 @@ private class FrameOverlay(
             config.tickerEnabled &&
             config.tickerText.isNotBlank()
         ) {
-            drawTicker(
-                canvas,
-                presentationTimeUs
-            )
+            drawTicker(canvas, presentationTimeUs)
         }
 
         if (
             config.watermarkEnabled &&
             config.watermarkText.isNotBlank()
         ) {
-            drawWatermark(
-                canvas,
-                presentationTimeUs
-            )
+            drawWatermark(canvas, presentationTimeUs)
         }
     }
 
-    // ========================================================
-    // LOGO
-    // ========================================================
-
     private fun drawLogo(canvas: Canvas) {
         val bitmap = logoBitmap ?: return
-
         if (bitmap.isRecycled) return
 
         val percent = (
-            config.logoScalePercent
-                .coerceIn(3f, 30f) / 100f
+            config.logoScalePercent.coerceIn(3f, 30f) / 100f
         )
 
         var targetWidth = width * percent
 
         val aspectRatio =
-            bitmap.width.toFloat() /
-                bitmap.height.toFloat()
+            bitmap.width.toFloat() / bitmap.height.toFloat()
 
         if (aspectRatio <= 0f) return
 
@@ -421,24 +396,18 @@ private class FrameOverlay(
             max(0f, height - targetHeight)
         )
 
-        val destination = RectF(
-            safeLeft,
-            safeTop,
-            safeLeft + targetWidth,
-            safeTop + targetHeight
-        )
-
         canvas.drawBitmap(
             bitmap,
             null,
-            destination,
+            RectF(
+                safeLeft,
+                safeTop,
+                safeLeft + targetWidth,
+                safeTop + targetHeight
+            ),
             logoPaint
         )
     }
-
-    // ========================================================
-    // TEXT LAYOUT
-    // ========================================================
 
     private fun createTextLayouts(
         text: String,
@@ -559,20 +528,11 @@ private class FrameOverlay(
         outlinePaint.alpha = alpha
         fillPaint.alpha = alpha
 
-        canvas.save()
         layouts.outline.draw(canvas)
-        canvas.restore()
-
-        canvas.save()
         layouts.fill.draw(canvas)
-        canvas.restore()
 
         canvas.restoreToCount(saveCount)
     }
-
-    // ========================================================
-    // SCROLLING TICKER
-    // ========================================================
 
     private fun drawTicker(
         canvas: Canvas,
@@ -587,8 +547,6 @@ private class FrameOverlay(
             tickerSize,
             config.tickerColor
         ) ?: return
-
-        tickerLayouts = layouts
 
         val seconds = (
             presentationTimeUs.coerceAtLeast(0L) /
@@ -617,16 +575,11 @@ private class FrameOverlay(
         val repeatCount = config.tickerRepeatCount
             .coerceIn(0, 100)
 
-        if (
-            repeatCount > 0 &&
-            cycleIndex >= repeatCount
-        ) {
+        if (repeatCount > 0 && cycleIndex >= repeatCount) {
             return
         }
 
-        if (localTime >= travel) {
-            return
-        }
+        if (localTime >= travel) return
 
         val progress = (
             localTime / travel
@@ -638,30 +591,20 @@ private class FrameOverlay(
         val x = if (
             config.tickerDirection == "Left to right"
         ) {
-            -textWidth +
-                (width + textWidth) * progress
+            -textWidth + (width + textWidth) * progress
         } else {
-            width -
-                (width + textWidth) * progress
+            width - (width + textWidth) * progress
         }
 
         val y = when (config.tickerPosition) {
             "Top" -> 0f
-
-            "Bottom" -> (
-                height - textHeight
-            ).coerceAtLeast(0f)
-
-            else -> (
-                height - textHeight
-            ) / 2f
+            "Bottom" -> (height - textHeight).coerceAtLeast(0f)
+            else -> (height - textHeight) / 2f
         }
 
         val padding = tickerSize * 0.35f
 
-        val backgroundColor = when (
-            config.tickerStyle
-        ) {
+        val backgroundColor = when (config.tickerStyle) {
             "Background" -> 0x99000000.toInt()
             else -> Color.TRANSPARENT
         }
@@ -671,17 +614,12 @@ private class FrameOverlay(
             layouts = layouts,
             x = x,
             y = y,
-            scale = 1f,
             drawBackground =
                 backgroundColor != Color.TRANSPARENT,
             backgroundColor = backgroundColor,
             padding = padding
         )
     }
-
-    // ========================================================
-    // TRANSPARENT WATERMARK
-    // ========================================================
 
     private fun drawWatermark(
         canvas: Canvas,
@@ -700,8 +638,6 @@ private class FrameOverlay(
             sizePx,
             Color.WHITE
         ) ?: return
-
-        watermarkLayouts = layouts
 
         val textWidth = layouts.width.coerceAtLeast(1f)
         val textHeight = layouts.height.coerceAtLeast(1f)
@@ -736,22 +672,17 @@ private class FrameOverlay(
             .coerceIn(1f, 120f)
             .toDouble()
 
-        val cycle = (
-            seconds / travel
-        ) % 1.0
-
+        val cycle = (seconds / travel) % 1.0
         val angle = cycle * 2.0 * PI
 
         var centerX = width / 2f
         var centerY = height / 2f
 
         when (config.watermarkMotion) {
-
             "Fixed" -> {
                 val point = fixedAnchor(
                     config.watermarkFixedPosition
                 )
-
                 centerX += point[0] * horizontalLimit
                 centerY -= point[1] * verticalLimit
             }
@@ -762,42 +693,27 @@ private class FrameOverlay(
                 ).toInt() % 4
 
                 val point = cornerAnchor(cornerIndex)
-
                 centerX += point[0] * horizontalLimit
                 centerY -= point[1] * verticalLimit
             }
 
             "Horizontal" -> {
-                centerX += (
-                    sin(angle).toFloat() *
-                        horizontalLimit
-                )
+                centerX += sin(angle).toFloat() * horizontalLimit
             }
 
             "Vertical" -> {
-                centerY += (
-                    cos(angle).toFloat() *
-                        verticalLimit
-                )
+                centerY += cos(angle).toFloat() * verticalLimit
             }
 
             "Diagonal" -> {
                 val movement = sin(angle).toFloat()
-
                 centerX += movement * horizontalLimit
                 centerY -= movement * verticalLimit
             }
 
             else -> {
-                centerX += (
-                    sin(angle).toFloat() *
-                        horizontalLimit
-                )
-
-                centerY -= (
-                    cos(angle).toFloat() *
-                        verticalLimit
-                )
+                centerX += sin(angle).toFloat() * horizontalLimit
+                centerY -= cos(angle).toFloat() * verticalLimit
             }
         }
 
@@ -827,46 +743,21 @@ private class FrameOverlay(
         )
     }
 
-    // ========================================================
-    // FIXED POSITIONS
-    // ========================================================
-
-    private fun fixedAnchor(
-        position: String
-    ): FloatArray {
+    private fun fixedAnchor(position: String): FloatArray {
         return when (position) {
-            "Top left" ->
-                floatArrayOf(-1f, 1f)
-
-            "Top center" ->
-                floatArrayOf(0f, 1f)
-
-            "Top right" ->
-                floatArrayOf(1f, 1f)
-
-            "Middle left" ->
-                floatArrayOf(-1f, 0f)
-
-            "Middle right" ->
-                floatArrayOf(1f, 0f)
-
-            "Bottom left" ->
-                floatArrayOf(-1f, -1f)
-
-            "Bottom center" ->
-                floatArrayOf(0f, -1f)
-
-            "Bottom right" ->
-                floatArrayOf(1f, -1f)
-
-            else ->
-                floatArrayOf(0f, 0f)
+            "Top left" -> floatArrayOf(-1f, 1f)
+            "Top center" -> floatArrayOf(0f, 1f)
+            "Top right" -> floatArrayOf(1f, 1f)
+            "Middle left" -> floatArrayOf(-1f, 0f)
+            "Middle right" -> floatArrayOf(1f, 0f)
+            "Bottom left" -> floatArrayOf(-1f, -1f)
+            "Bottom center" -> floatArrayOf(0f, -1f)
+            "Bottom right" -> floatArrayOf(1f, -1f)
+            else -> floatArrayOf(0f, 0f)
         }
     }
 
-    private fun cornerAnchor(
-        index: Int
-    ): FloatArray {
+    private fun cornerAnchor(index: Int): FloatArray {
         return when (index) {
             0 -> floatArrayOf(-1f, 1f)
             1 -> floatArrayOf(1f, 1f)
