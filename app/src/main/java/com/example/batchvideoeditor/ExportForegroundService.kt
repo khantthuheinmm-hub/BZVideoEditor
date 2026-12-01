@@ -50,6 +50,7 @@ class ExportForegroundService : Service() {
         const val EXTRA_WATERMARK_REPEAT = "watermark_repeat"
 
         const val EXTRA_OUTPUT_FPS = "output_fps"
+        const val EXTRA_OUTPUT_RESOLUTION = "output_resolution"
         const val EXTRA_STATUS = "status"
         const val EXTRA_PROGRESS = "progress"
         const val EXTRA_EXPORTING = "exporting"
@@ -123,6 +124,13 @@ class ExportForegroundService : Service() {
             60 -> 60
             else -> 0
         }
+        val selectedResolution = when (
+            intent.getStringExtra(EXTRA_OUTPUT_RESOLUTION)
+        ) {
+            "1080p" -> "1080p"
+            "720p" -> "720p"
+            else -> "Original"
+        }
 
         val config = VideoOverlayConfig(
             logoUri = getUri(intent, EXTRA_LOGO_URI),
@@ -150,7 +158,8 @@ class ExportForegroundService : Service() {
             watermarkMotion = intent.getStringExtra(EXTRA_WATERMARK_MOTION) ?: "Bounce",
             watermarkFixedPosition =
                 intent.getStringExtra(EXTRA_WATERMARK_FIXED_POSITION) ?: "Bottom right",
-            watermarkRepeatSeconds = intent.getFloatExtra(EXTRA_WATERMARK_REPEAT, 5f)
+            watermarkRepeatSeconds = intent.getFloatExtra(EXTRA_WATERMARK_REPEAT, 5f),
+            outputResolution = selectedResolution
         )
 
         lastNotificationProgress = -1
@@ -160,8 +169,13 @@ class ExportForegroundService : Service() {
             60 -> "60 FPS"
             else -> "Original FPS"
         }
+        val resolutionLabel = selectedResolution
 
-        sendUpdate("Starting export: ${videos.size} video(s) • $fpsLabel", 0, true)
+        sendUpdate(
+            "Starting export: ${videos.size} video(s) • $fpsLabel • $resolutionLabel",
+            0,
+            true
+        )
 
         exportManager = BatchExportManager(
             context = applicationContext,
