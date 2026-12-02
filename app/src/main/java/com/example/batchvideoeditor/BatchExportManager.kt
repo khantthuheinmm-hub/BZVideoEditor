@@ -424,9 +424,11 @@ class BatchExportManager(
         )
         currentOutput = output
 
+        var terminalCallbackReceived = false
         val listener = object : Transformer.Listener {
             override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                if (finished || cancelled) return
+                if (finished || cancelled || terminalCallbackReceived) return
+                terminalCallbackReceived = true
                 progressJob?.cancel()
                 progressJob = null
                 transformer = null
@@ -463,10 +465,26 @@ class BatchExportManager(
                 exportResult: ExportResult,
                 exportException: ExportException
             ) {
-                if (finished || cancelled) return
+                if (finished || cancelled || terminalCallbackReceived) return
+                terminalCallbackReceived = true
                 progressJob?.cancel()
                 progressJob = null
+
+                // Explicitly cancel the failed Transformer before another one is
+                // created. The callback guard above prevents a cancellation callback
+                // from counting the same video twice.
+                val failedTransformer = transformer
                 transformer = null
+                try {
+                    failedTransformer?.cancel()
+                } catch (cancelError: Exception) {
+                    Log.w(
+                        "BZVideoExport",
+                        "Could not cancel failed Transformer for video $index.",
+                        cancelError
+                    )
+                }
+
                 activeOverlayFactory?.close()
                 activeOverlayFactory = null
                 cleanupNormalizedPhoto()
