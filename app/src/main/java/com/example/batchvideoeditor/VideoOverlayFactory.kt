@@ -597,7 +597,7 @@ private class FrameOverlay(
             else -> (height - textHeight) / 2f
         }
 
-        val padding = tickerSize * 0.35f
+        val padding = textHeight * 0.35f
 
         val backgroundColor = when (config.tickerStyle) {
             "Background" -> 0x99000000.toInt()
