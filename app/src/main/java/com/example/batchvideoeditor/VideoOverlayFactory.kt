@@ -202,12 +202,13 @@ class VideoOverlayFactory private constructor(
                     return null
                 }
 
-                // Preserve high-resolution logo source data.
+                // 2048px is sufficient for the maximum on-screen logo size and
+                // avoids retaining unnecessarily large ARGB_8888 bitmaps.
                 var sampleSize = 1
 
                 while (
-                    bounds.outWidth / sampleSize > 4096 ||
-                    bounds.outHeight / sampleSize > 4096
+                    bounds.outWidth / sampleSize > 2048 ||
+                    bounds.outHeight / sampleSize > 2048
                 ) {
                     sampleSize *= 2
                 }
@@ -258,41 +259,36 @@ private class FrameOverlay(
         Paint.ANTI_ALIAS_FLAG
     )
 
-    private val fillPaint = TextPaint(
-        Paint.ANTI_ALIAS_FLAG or
-            Paint.SUBPIXEL_TEXT_FLAG
-    ).apply {
-        color = Color.WHITE
-        textSize = 32f
-        typeface = Typeface.create(
-            Typeface.DEFAULT,
-            Typeface.BOLD
-        )
-        isSubpixelText = true
-    }
-
-    private val outlinePaint = TextPaint(
-        Paint.ANTI_ALIAS_FLAG or
-            Paint.SUBPIXEL_TEXT_FLAG
-    ).apply {
-        color = Color.BLACK
-        textSize = 32f
-        typeface = Typeface.create(
-            Typeface.DEFAULT,
-            Typeface.BOLD
-        )
-        style = Paint.Style.STROKE
-        strokeJoin = Paint.Join.ROUND
-        strokeCap = Paint.Cap.ROUND
-        isSubpixelText = true
-    }
-
     private data class TextLayouts(
         val fill: StaticLayout,
         val outline: StaticLayout,
+        val fillPaint: TextPaint,
+        val outlinePaint: TextPaint,
         val width: Float,
         val height: Float
     )
+
+    // StaticLayout and its paints are created once per overlay, not once per frame.
+    private val tickerLayouts: TextLayouts? =
+        if (config.tickerEnabled && config.tickerText.isNotBlank()) {
+            createTextLayouts(
+                config.tickerText,
+                (height * 0.04f).coerceIn(18f, 180f),
+                config.tickerColor
+            )
+        } else {
+            null
+        }
+
+    private val watermarkLayouts: TextLayouts? =
+        if (config.watermarkEnabled && config.watermarkText.isNotBlank()) {
+            val sizePx = (
+                height * (config.watermarkSizePercent.coerceIn(1f, 8f) / 100f)
+            ).coerceIn(12f, 240f)
+            createTextLayouts(config.watermarkText, sizePx, Color.WHITE)
+        } else {
+            null
+        }
 
     override fun onDraw(
         canvas: Canvas,
@@ -421,25 +417,28 @@ private class FrameOverlay(
 
         val safeSize = sizePx.coerceAtLeast(1f)
 
-        fillPaint.textSize = safeSize
-        fillPaint.color = color
-        fillPaint.style = Paint.Style.FILL
-        fillPaint.typeface = Typeface.create(
-            Typeface.DEFAULT,
-            Typeface.BOLD
-        )
+        val fillPaint = TextPaint(
+            Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG
+        ).apply {
+            textSize = safeSize
+            this.color = color
+            style = Paint.Style.FILL
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            isSubpixelText = true
+        }
 
-        outlinePaint.textSize = safeSize
-        outlinePaint.color = Color.BLACK
-        outlinePaint.style = Paint.Style.STROKE
-        outlinePaint.strokeWidth = max(
-            2f,
-            safeSize * 0.075f
-        )
-        outlinePaint.typeface = Typeface.create(
-            Typeface.DEFAULT,
-            Typeface.BOLD
-        )
+        val outlinePaint = TextPaint(
+            Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG
+        ).apply {
+            textSize = safeSize
+            this.color = Color.BLACK
+            style = Paint.Style.STROKE
+            strokeJoin = Paint.Join.ROUND
+            strokeCap = Paint.Cap.ROUND
+            strokeWidth = max(2f, safeSize * 0.075f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            isSubpixelText = true
+        }
 
         val desiredWidth = Layout.getDesiredWidth(
             text,
@@ -479,6 +478,8 @@ private class FrameOverlay(
         return TextLayouts(
             fill = fillLayout,
             outline = outlineLayout,
+            fillPaint = fillPaint,
+            outlinePaint = outlinePaint,
             width = max(
                 fillLayout.width.toFloat(),
                 desiredWidth
@@ -527,8 +528,8 @@ private class FrameOverlay(
             )
         }
 
-        outlinePaint.alpha = alpha
-        fillPaint.alpha = alpha
+        layouts.outlinePaint.alpha = alpha
+        layouts.fillPaint.alpha = alpha
 
         layouts.outline.draw(canvas)
         layouts.fill.draw(canvas)
@@ -540,15 +541,7 @@ private class FrameOverlay(
         canvas: Canvas,
         presentationTimeUs: Long
     ) {
-        val tickerSize = (
-            height * 0.04f
-        ).coerceIn(18f, 180f)
-
-        val layouts = createTextLayouts(
-            config.tickerText,
-            tickerSize,
-            config.tickerColor
-        ) ?: return
+        val layouts = tickerLayouts ?: return
 
         val seconds = (
             presentationTimeUs.coerceAtLeast(0L) /
@@ -627,19 +620,7 @@ private class FrameOverlay(
         canvas: Canvas,
         presentationTimeUs: Long
     ) {
-        val sizePx = (
-            height *
-                (
-                    config.watermarkSizePercent
-                        .coerceIn(1f, 8f) / 100f
-                )
-        ).coerceIn(12f, 240f)
-
-        val layouts = createTextLayouts(
-            config.watermarkText,
-            sizePx,
-            Color.WHITE
-        ) ?: return
+        val layouts = watermarkLayouts ?: return
 
         val textWidth = layouts.width.coerceAtLeast(1f)
         val textHeight = layouts.height.coerceAtLeast(1f)
