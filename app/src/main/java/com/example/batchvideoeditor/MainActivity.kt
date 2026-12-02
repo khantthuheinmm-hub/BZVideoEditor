@@ -188,11 +188,30 @@ fun EditorApp() {
         ActivityResultContracts.PickMultipleVisualMedia(100)
     ) { uris ->
         if (!isExporting) {
-            selectedVideos = uris.take(100)
-            status = if (selectedVideos.isEmpty()) {
-                "No videos selected."
-            } else {
-                "${selectedVideos.size} video(s) selected."
+            val chosenVideos = uris.take(100)
+            var permissionFailures = 0
+
+            chosenVideos.forEach { uri ->
+                try {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (_: SecurityException) {
+                    permissionFailures++
+                } catch (_: IllegalArgumentException) {
+                    permissionFailures++
+                }
+            }
+
+            selectedVideos = chosenVideos
+            status = when {
+                selectedVideos.isEmpty() -> "No videos selected."
+                permissionFailures > 0 ->
+                    "${selectedVideos.size} video(s) selected. " +
+                        "$permissionFailures URI permission(s) could not be persisted; " +
+                        "some files may become unavailable during background export."
+                else -> "${selectedVideos.size} video(s) selected."
             }
         }
     }
