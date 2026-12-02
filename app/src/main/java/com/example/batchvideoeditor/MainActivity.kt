@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val Bg = Color(0xFF0B0F14)
@@ -55,6 +56,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun EditorApp() {
     val context = LocalContext.current
+    val pickerScope = rememberCoroutineScope()
 
     var selectedVideos by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var logoUri by remember { mutableStateOf<Uri?>(null) }
@@ -188,30 +190,51 @@ fun EditorApp() {
         ActivityResultContracts.PickMultipleVisualMedia(100)
     ) { uris ->
         if (!isExporting) {
-            val chosenVideos = uris.take(100)
-            var permissionFailures = 0
+            // Photo Picker access can be temporary. Persist grants where supported,
+            // then verify that each URI can actually be opened before accepting it.
+            pickerScope.launch {
+                status = "Checking selected video access..."
+                val (readableVideos, permissionFailures, unreadableVideos) =
+                    withContext(Dispatchers.IO) {
+                        var failedGrants = 0
+                        var failedReads = 0
+                        val readable = uris.take(100).filter { uri ->
+                            try {
+                                context.contentResolver.takePersistableUriPermission(
+                                    uri,
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                )
+                            } catch (_: SecurityException) {
+                                failedGrants++
+                            } catch (_: IllegalArgumentException) {
+                                failedGrants++
+                            }
 
-            chosenVideos.forEach { uri ->
-                try {
-                    context.contentResolver.takePersistableUriPermission(
-                        uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    )
-                } catch (_: SecurityException) {
-                    permissionFailures++
-                } catch (_: IllegalArgumentException) {
-                    permissionFailures++
+                            try {
+                                context.contentResolver.openAssetFileDescriptor(uri, "r").use {
+                                    it != null
+                                }
+                            } catch (_: Exception) {
+                                failedReads++
+                                false
+                            }
+                        }
+                        Triple(readable, failedGrants, failedReads)
+                    }
+
+                selectedVideos = readableVideos
+                status = when {
+                    readableVideos.isEmpty() ->
+                        "No readable videos selected. Please select the files again."
+                    unreadableVideos > 0 ->
+                        "${readableVideos.size} readable video(s) selected. " +
+                            "$unreadableVideos unavailable file(s) were excluded."
+                    permissionFailures > 0 ->
+                        "${readableVideos.size} video(s) selected. " +
+                            "$permissionFailures permission grant(s) could not be persisted. " +
+                            "Keep the original file access available during export."
+                    else -> "${readableVideos.size} video(s) selected and checked."
                 }
-            }
-
-            selectedVideos = chosenVideos
-            status = when {
-                selectedVideos.isEmpty() -> "No videos selected."
-                permissionFailures > 0 ->
-                    "${selectedVideos.size} video(s) selected. " +
-                        "$permissionFailures URI permission(s) could not be persisted; " +
-                        "some files may become unavailable during background export."
-                else -> "${selectedVideos.size} video(s) selected."
             }
         }
     }
@@ -659,7 +682,7 @@ fun EditorApp() {
                 item {
                     PanelCard {
                         Text(
-                            "Selected videos: ${selectedVideos.size} / 100",
+                            "Selected videos: ${selectedVideos.size} / 100 (per selection)",
                             fontWeight = FontWeight.SemiBold
                         )
 
