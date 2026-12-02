@@ -30,19 +30,11 @@ jobs:
           java-version: '17'
           cache: gradle
 
-      # This repository does not currently contain gradlew / gradle-wrapper files.
-      # Install the pinned Gradle version and invoke `gradle` directly.
+      # The repository does not include Gradle wrapper files.
       - name: Setup Gradle 8.11.1
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
-
-      # Existing project lint findings are reported, but do not block APK creation.
-      # Fix the reported source-code findings separately; this is not a lint fix.
-      - name: Run Android lint (report only)
-        id: lint
-        continue-on-error: true
-        run: gradle --no-daemon :app:lintDebug
 
       - name: Run unit tests
         run: gradle --no-daemon :app:testDebugUnitTest
@@ -58,6 +50,11 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      # Keep lint strict. It runs after APK upload so the artifact remains
+      # available even if a future lint regression makes this job fail.
+      - name: Run Android lint
+        run: gradle --no-daemon :app:lintDebug
+
       - name: Upload lint report
         if: always()
         uses: actions/upload-artifact@v4
@@ -66,7 +63,3 @@ jobs:
           path: app/build/reports/lint-results-debug.html
           if-no-files-found: ignore
           retention-days: 7
-
-      - name: Report lint status
-        if: always() && steps.lint.outcome == 'failure'
-        run: echo "::warning::Android lint reported existing source-code issues. See the uploaded BZVideoEditor-Lint-Report artifact."
