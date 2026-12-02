@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build and Check Android APK
 
 on:
   workflow_dispatch:
@@ -9,9 +9,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build:
+  verify:
+    name: Verify Android project
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout project
@@ -22,19 +28,35 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
 
+      - name: Check Kotlin and Android lint
+        run: gradle --no-daemon :app:lintDebug
+
+      - name: Run unit tests
+        run: gradle --no-daemon :app:testDebugUnitTest
+
       - name: Build Debug APK
         run: gradle --no-daemon :app:assembleDebug
 
-      - name: Upload APK
+      - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: BatchVideoEditor-APK
+          name: BZVideoEditor-Debug-APK
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload lint report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: BZVideoEditor-Lint-Report
+          path: app/build/reports/lint-results-debug.html
+          if-no-files-found: ignore
           retention-days: 7
