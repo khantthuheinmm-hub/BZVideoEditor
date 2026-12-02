@@ -48,7 +48,7 @@ import java.util.Locale
 import java.util.UUID
 import kotlin.math.min
 
-@androidx.media3.common.util.UnstableApi
+@OptIn(androidx.media3.common.util.UnstableApi::class)
 class BatchExportManager(
     context: Context,
     private val callback: Callback,
