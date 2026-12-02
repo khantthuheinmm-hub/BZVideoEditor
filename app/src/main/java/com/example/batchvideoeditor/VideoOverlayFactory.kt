@@ -57,7 +57,7 @@ data class VideoOverlayConfig(
     val outputResolution: String = "Original"
 )
 
-@androidx.media3.common.util.UnstableApi
+@OptIn(androidx.media3.common.util.UnstableApi::class)
 class VideoOverlayFactory private constructor(
     private val overlays: List<TextureOverlay>,
     private val ownedBitmaps: List<Bitmap>,
@@ -235,7 +235,7 @@ class VideoOverlayFactory private constructor(
     }
 }
 
-@androidx.media3.common.util.UnstableApi
+@OptIn(androidx.media3.common.util.UnstableApi::class)
 private class FrameOverlay(
     private val config: VideoOverlayConfig,
     private val logoBitmap: Bitmap?,
