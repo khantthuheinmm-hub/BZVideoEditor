@@ -64,6 +64,7 @@ class ExportForegroundService : Service() {
     private var exportManager: BatchExportManager? = null
     private var exportWakeLock: PowerManager.WakeLock? = null
     private var lastNotificationProgress = -1
+    private var stoppedBySystemTimeLimit = false
 
     // Keep every failed video's message. Previously only the final failure
     // was retained, which hid useful information from earlier failed videos.
@@ -243,10 +244,14 @@ class ExportForegroundService : Service() {
                     failedCount: Int,
                     cancelled: Boolean
                 ) {
-                    val summary = if (cancelled) {
-                        "Export cancelled • Saved: $successCount • Failed: $failedCount"
-                    } else {
-                        "Export completed • Saved: $successCount • Failed: $failedCount"
+                    val summary = when {
+                        stoppedBySystemTimeLimit ->
+                            "Export stopped by Android media-processing time limit • " +
+                                "Saved: $successCount • Failed: $failedCount"
+                        cancelled ->
+                            "Export cancelled • Saved: $successCount • Failed: $failedCount"
+                        else ->
+                            "Export completed • Saved: $successCount • Failed: $failedCount"
                     }
 
                     val allFailureDetails = if (failureMessages.isNotEmpty()) {
@@ -421,6 +426,22 @@ class ExportForegroundService : Service() {
         releaseExportWakeLock()
         stopForeground(true)
         stopSelf()
+    }
+
+    @androidx.annotation.RequiresApi(35)
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // Android 15+ limits mediaProcessing foreground-service runtime.
+        // Stop promptly when the platform signals that limit.
+        stoppedBySystemTimeLimit = true
+        exportManager?.cancel()
+
+        if (exportManager == null) {
+            finishWithMessage(
+                "Export stopped by Android media-processing time limit."
+            )
+        }
+
+        stopSelf(startId)
     }
 
     override fun onDestroy() {
