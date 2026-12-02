@@ -14,7 +14,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.media3.common.util.UnstableApi
 
-@UnstableApi
+@OptIn(UnstableApi::class)
 class ExportForegroundService : Service() {
 
     companion object {
