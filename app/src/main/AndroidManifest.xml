@@ -11,7 +11,7 @@
         android:name="android.permission.FOREGROUND_SERVICE" />
 
     <uses-permission
-        android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+        android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
 
     <!-- Notification permission -->
     <uses-permission
@@ -46,7 +46,7 @@
             android:name=".ExportForegroundService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="mediaProcessing" />
 
     </application>
 
