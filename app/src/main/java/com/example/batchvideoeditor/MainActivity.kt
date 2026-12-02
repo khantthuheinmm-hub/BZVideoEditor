@@ -166,16 +166,12 @@ fun EditorApp() {
 
         val filter = IntentFilter(ExportForegroundService.BROADCAST_UPDATE)
 
-        if (Build.VERSION.SDK_INT >= 33) {
-            context.registerReceiver(
-                receiver,
-                filter,
-                Context.RECEIVER_NOT_EXPORTED
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            context.registerReceiver(receiver, filter)
-        }
+        ContextCompat.registerReceiver(
+            context,
+            receiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
 
         onDispose {
             try {
