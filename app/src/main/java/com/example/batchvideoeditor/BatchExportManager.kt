@@ -16,6 +16,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.StatFs
 import android.provider.MediaStore
 import android.util.Log
 import androidx.media3.common.MediaItem
@@ -407,6 +408,33 @@ class BatchExportManager(
             .coerceIn(0, 99)
     }
 
+    /**
+     * Basic preflight before allocating MediaCodec resources.
+     * The export output is first written to cacheDir and then copied to MediaStore,
+     * so keep a safety margin for both the temporary file and the final copy.
+     */
+    private fun validateSourceAndStorage(videoUri: Uri) {
+        resolver.openAssetFileDescriptor(videoUri, "r").use { descriptor ->
+            if (descriptor == null) {
+                throw IllegalStateException("Source video cannot be opened. Re-select this video.")
+            }
+            if (descriptor.length > 0L) {
+                Log.i("BZVideoExport", "Source size: ${descriptor.length} bytes")
+            }
+        }
+
+        val stat = StatFs(appContext.cacheDir.absolutePath)
+        val availableBytes = stat.availableBytes
+        val minimumFreeBytes = 256L * 1024L * 1024L
+        if (availableBytes < minimumFreeBytes) {
+            throw IllegalStateException(
+                "Not enough free storage for a safe export. " +
+                    "Free at least 256 MB and try again. Available: " +
+                    "${availableBytes / (1024L * 1024L)} MB."
+            )
+        }
+    }
+
     private fun exportNext() {
         if (finished) return
         if (cancelled || currentIndex >= sources.size) {
@@ -510,6 +538,8 @@ class BatchExportManager(
         }
 
         try {
+            // Check the selected URI and temporary storage before creating codecs.
+            validateSourceAndStorage(source)
             val (videoWidth, videoHeight) = getVideoDimensions(source)
             val sourceFrameRate = getSourceFrameRate(source)
 
