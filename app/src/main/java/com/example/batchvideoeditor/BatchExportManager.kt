@@ -1,5 +1,3 @@
-@file:OptIn(androidx.media3.common.util.UnstableApi::class)
-
 package com.example.batchvideoeditor
 
 import android.content.ContentValues
@@ -50,6 +48,7 @@ import java.util.Locale
 import java.util.UUID
 import kotlin.math.min
 
+@androidx.media3.common.util.UnstableApi
 class BatchExportManager(
     context: Context,
     private val callback: Callback,
