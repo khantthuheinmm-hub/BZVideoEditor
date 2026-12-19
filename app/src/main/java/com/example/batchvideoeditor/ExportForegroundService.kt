@@ -48,6 +48,7 @@ class ExportForegroundService : Service() {
         const val EXTRA_WATERMARK_MOTION = "watermark_motion"
         const val EXTRA_WATERMARK_FIXED_POSITION = "watermark_fixed_position"
         const val EXTRA_WATERMARK_REPEAT = "watermark_repeat"
+        const val EXTRA_WATERMARK_OPACITY = "watermark_opacity"
 
         const val EXTRA_OUTPUT_FPS = "output_fps"
         const val EXTRA_OUTPUT_RESOLUTION = "output_resolution"
@@ -273,6 +274,11 @@ class ExportForegroundService : Service() {
                 EXTRA_WATERMARK_REPEAT,
                 5f
             ),
+
+            watermarkOpacityPercent = intent.getFloatExtra(
+                EXTRA_WATERMARK_OPACITY,
+                75f
+            ).coerceIn(0f, 100f),
 
             outputResolution = selectedResolution
         )
@@ -755,9 +761,12 @@ class ExportForegroundService : Service() {
     }
 
     override fun onDestroy() {
-
+        // A service can be destroyed outside the normal batch-finished callback
+        // (for example after a system stop). Release codec, overlay and coroutine
+        // resources instead of leaving the manager referenced by the service.
+        exportManager?.release()
+        exportManager = null
         releaseExportWakeLock()
-
         super.onDestroy()
     }
 }
