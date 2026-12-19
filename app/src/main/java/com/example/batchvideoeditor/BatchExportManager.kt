@@ -269,12 +269,17 @@ class BatchExportManager(
             .build()
     }
 
-    private fun createDecoderAssetLoaderFactory(): DefaultAssetLoaderFactory {
-        // Prefer software decoders before vendor hardware decoders. This is a
-        // mitigation for devices reporting runtime failures from c2.qti.avc.decoder.
-        // Media3 still retains its normal decoder list as fallback.
+    private fun createDecoderAssetLoaderFactory(useSoftwareDecoder: Boolean): DefaultAssetLoaderFactory {
+        // First attempt uses Android/Media3's default codec selection (normally
+        // hardware-accelerated where supported). If a codec-related export fails,
+        // the same source is retried once with software decoding.
+        val selector = if (useSoftwareDecoder) {
+            MediaCodecSelector.PREFER_SOFTWARE
+        } else {
+            MediaCodecSelector.DEFAULT
+        }
         val decoderFactory = DefaultDecoderFactory.Builder(appContext)
-            .setMediaCodecSelector(MediaCodecSelector.PREFER_SOFTWARE)
+            .setMediaCodecSelector(selector)
             .setEnableDecoderFallback(true)
             .build()
 
@@ -412,29 +417,99 @@ class BatchExportManager(
      * The export output is first written to cacheDir and then copied to MediaStore,
      * so keep a safety margin for both the temporary file and the final copy.
      */
-    private fun validateSourceAndStorage(videoUri: Uri) {
+    private fun validateSourceAndStorage(
+        videoUri: Uri,
+        sourceWidth: Int,
+        sourceHeight: Int,
+        sourceFrameRate: Int
+    ) {
+        var sourceBytes = -1L
         resolver.openAssetFileDescriptor(videoUri, "r").use { descriptor ->
             if (descriptor == null) {
                 throw IllegalStateException("Source video cannot be opened. Re-select this video.")
             }
-            if (descriptor.length > 0L) {
-                Log.i("BZVideoExport", "Source size: ${descriptor.length} bytes")
-            }
+            sourceBytes = descriptor.length
+        }
+        if (sourceBytes > 0L) {
+            Log.i("BZVideoExport", "Source size: $sourceBytes bytes")
         }
 
-        val stat = StatFs(appContext.cacheDir.absolutePath)
-        val availableBytes = stat.availableBytes
-        val minimumFreeBytes = 256L * 1024L * 1024L
-        if (availableBytes < minimumFreeBytes) {
+        val durationMs = getVideoTrackDurationMs(videoUri)
+        val sourceShortSide = min(sourceWidth, sourceHeight).coerceAtLeast(1)
+        val requestedShortSide = when (overlayConfig.outputResolution) {
+            "1080p" -> 1080
+            "720p" -> 720
+            else -> sourceShortSide
+        }
+        val outputShortSide = min(sourceShortSide, requestedShortSide)
+        val scale = outputShortSide.toDouble() / sourceShortSide.toDouble()
+        val outputWidth = (sourceWidth * scale).toLong().coerceAtLeast(1L)
+        val outputHeight = (sourceHeight * scale).toLong().coerceAtLeast(1L)
+        val fps = if (selectedFrameRate > 0) selectedFrameRate else sourceFrameRate.coerceIn(1, 120)
+        val bitrate = (outputWidth * outputHeight * fps * 0.18)
+            .toLong().coerceIn(4_000_000L, 50_000_000L)
+
+        // The current pipeline writes a temporary MP4 and then copies it to
+        // MediaStore. Both copies coexist during the copy, so reserve an
+        // estimated two-output-size budget plus a fixed safety margin.
+        val safetyMargin = 256L * 1024L * 1024L
+        val estimatedOutputBytes = if (durationMs > 0L) {
+            val seconds = durationMs / 1000.0
+            (seconds * bitrate.toDouble() / 8.0 * 1.20)
+                .toLong()
+                .coerceAtLeast(0L)
+        } else {
+            0L
+        }
+        val requiredBytes = if (estimatedOutputBytes > 0L) {
+            (estimatedOutputBytes.coerceAtMost(Long.MAX_VALUE / 2) * 2L)
+                .let { if (it > Long.MAX_VALUE - safetyMargin) Long.MAX_VALUE else it + safetyMargin }
+        } else {
+            safetyMargin
+        }
+        val availableBytes = StatFs(appContext.cacheDir.absolutePath).availableBytes
+        if (availableBytes < requiredBytes) {
+            val availableMb = availableBytes / (1024L * 1024L)
+            val requiredMb = requiredBytes / (1024L * 1024L)
             throw IllegalStateException(
-                "Not enough free storage for a safe export. " +
-                    "Free at least 256 MB and try again. Available: " +
-                    "${availableBytes / (1024L * 1024L)} MB."
+                "Insufficient free storage for a safe export. " +
+                    "Estimated required space: ${requiredMb} MB; available: ${availableMb} MB. " +
+                    "Free storage and retry."
             )
         }
     }
 
-    private fun exportNext() {
+    private fun isRetryableDecoderFailure(error: Throwable): Boolean {
+        val messages = buildString {
+            var cause: Throwable? = error
+            var depth = 0
+            while (cause != null && depth < 8) {
+                append(' ')
+                append(cause.javaClass.name)
+                append(' ')
+                append(cause.message.orEmpty())
+                cause = cause.cause
+                depth++
+            }
+        }.lowercase(Locale.US)
+        return listOf(
+            "mediacodecvideorenderer", "decoder", "decoding", "c2.qti.avc.decoder",
+            "no output sample", "output sample", "timed out", "timeout",
+            "decoderinitializationexception", "decoding_failed"
+        ).any(messages::contains)
+    }
+
+    private fun scheduleSoftwareRetry() {
+        if (finished || cancelled) return
+        nextVideoJob?.cancel()
+        nextVideoJob = scope.launch {
+            // Allow the failed codec instance to finish teardown before retrying.
+            delay(1500)
+            if (!finished && !cancelled) exportNext(useSoftwareDecoder = true)
+        }
+    }
+
+    private fun exportNext(useSoftwareDecoder: Boolean = false) {
         if (finished) return
         if (cancelled || currentIndex >= sources.size) {
             finishBatch()
@@ -523,6 +598,16 @@ class BatchExportManager(
                     "Media3 export for video $index failed",
                     exportException
                 )
+                if (!useSoftwareDecoder && isRetryableDecoderFailure(exportException)) {
+                    Log.w(
+                        "BZVideoExport",
+                        "Default decoder/stall failure for video $index; retrying once with software decoding.",
+                        exportException
+                    )
+                    scheduleSoftwareRetry()
+                    return
+                }
+
                 failedCount++
                 callback.onVideoFailed(
                     index,
@@ -537,10 +622,11 @@ class BatchExportManager(
         }
 
         try {
-            // Check the selected URI and temporary storage before creating codecs.
-            validateSourceAndStorage(source)
+            // Read source metadata and estimate temporary + final output storage
+            // before allocating MediaCodec resources.
             val (videoWidth, videoHeight) = getVideoDimensions(source)
             val sourceFrameRate = getSourceFrameRate(source)
+            validateSourceAndStorage(source, videoWidth, videoHeight, sourceFrameRate)
 
             activeOverlayFactory = VideoOverlayFactory.create(
                 context = appContext,
@@ -567,7 +653,7 @@ class BatchExportManager(
             )
 
             val newTransformer = Transformer.Builder(appContext)
-                .setAssetLoaderFactory(createDecoderAssetLoaderFactory())
+                .setAssetLoaderFactory(createDecoderAssetLoaderFactory(useSoftwareDecoder))
                 .setEncoderFactory(encoderFactory)
                 .addListener(listener)
                 .build()
@@ -607,6 +693,8 @@ class BatchExportManager(
 
             watchProgress(newTransformer, index)
         } catch (error: Exception) {
+            // Prevent a late listener callback from counting this same failure twice.
+            terminalCallbackReceived = true
             Log.e("BZVideoExport", "Could not start export for video $index", error)
             progressJob?.cancel()
             progressJob = null
@@ -624,6 +712,16 @@ class BatchExportManager(
             cleanupNormalizedPhoto()
             output.delete()
             if (currentOutput == output) currentOutput = null
+
+            if (!useSoftwareDecoder && isRetryableDecoderFailure(error)) {
+                Log.w(
+                    "BZVideoExport",
+                    "Default decoder setup failed for video $index; retrying once with software decoding.",
+                    error
+                )
+                scheduleSoftwareRetry()
+                return
+            }
 
             failedCount++
             callback.onVideoFailed(index, sources.size, describeError(error))
