@@ -84,6 +84,7 @@ fun EditorApp() {
     var watermarkEnabled by remember { mutableStateOf(false) }
     var watermarkText by remember { mutableStateOf("") }
     var watermarkSize by remember { mutableFloatStateOf(4f) }
+    var watermarkOpacity by remember { mutableFloatStateOf(75f) }
     var watermarkMotion by remember { mutableStateOf("Bounce") }
     var watermarkFixedPosition by remember { mutableStateOf("Bottom right") }
     var watermarkSpeed by remember { mutableFloatStateOf(5f) }
@@ -623,6 +624,14 @@ fun EditorApp() {
                                 enabled = !isExporting
                             )
 
+                            Text("Watermark opacity: ${watermarkOpacity.toInt()}%")
+                            Slider(
+                                value = watermarkOpacity,
+                                onValueChange = { watermarkOpacity = it },
+                                valueRange = 10f..100f,
+                                enabled = !isExporting
+                            )
+
                             Text("Moving style")
                             ChoiceChips(
                                 listOf(
@@ -818,6 +827,7 @@ fun EditorApp() {
                                                 watermarkEnabled = watermarkEnabled,
                                                 watermarkText = watermarkText,
                                                 watermarkSize = watermarkSize,
+                                                watermarkOpacity = watermarkOpacity,
                                                 watermarkMotion = watermarkMotion,
                                                 watermarkFixedPosition = watermarkFixedPosition,
                                                 watermarkSpeed = watermarkSpeed,
@@ -918,6 +928,7 @@ private fun startBackgroundExport(
     watermarkEnabled: Boolean,
     watermarkText: String,
     watermarkSize: Float,
+    watermarkOpacity: Float,
     watermarkMotion: String,
     watermarkFixedPosition: String,
     watermarkSpeed: Float,
@@ -956,6 +967,7 @@ private fun startBackgroundExport(
         putExtra(ExportForegroundService.EXTRA_WATERMARK_ENABLED, watermarkEnabled)
         putExtra(ExportForegroundService.EXTRA_WATERMARK_TEXT, watermarkText)
         putExtra(ExportForegroundService.EXTRA_WATERMARK_SIZE, watermarkSize)
+        putExtra(ExportForegroundService.EXTRA_WATERMARK_OPACITY, watermarkOpacity)
         putExtra(ExportForegroundService.EXTRA_WATERMARK_MOTION, watermarkMotion)
         putExtra(
             ExportForegroundService.EXTRA_WATERMARK_FIXED_POSITION,
