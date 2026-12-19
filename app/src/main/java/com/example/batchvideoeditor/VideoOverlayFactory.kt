@@ -53,6 +53,7 @@ data class VideoOverlayConfig(
     val watermarkMotion: String = "Bounce",
     val watermarkFixedPosition: String = "Center",
     val watermarkRepeatSeconds: Float = 5f,
+    val watermarkOpacityPercent: Float = 75f,
 
     val outputResolution: String = "Original"
 )
@@ -178,27 +179,21 @@ class VideoOverlayFactory private constructor(
         private fun decodeLogo(
             context: Context,
             uri: Uri
-        ): Bitmap? {
+        ): Bitmap {
             return try {
                 val bounds = BitmapFactory.Options().apply {
                     inJustDecodeBounds = true
                 }
 
-                context.contentResolver
-                    .openInputStream(uri)
-                    ?.use { input ->
-                        BitmapFactory.decodeStream(
-                            input,
-                            null,
-                            bounds
-                        )
-                    }
-
-                if (
-                    bounds.outWidth <= 0 ||
-                    bounds.outHeight <= 0
-                ) {
-                    return null
+                val boundsStream = context.contentResolver.openInputStream(uri)
+                    ?: throw IllegalArgumentException("Could not open the selected logo image.")
+                boundsStream.use { input ->
+                    BitmapFactory.decodeStream(input, null, bounds)
+                }
+                // decodeStream returns null in inJustDecodeBounds mode by design;
+                // the dimensions are the validity check, not the return bitmap.
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                    throw IllegalArgumentException("Selected logo is not a readable image.")
                 }
 
                 // 2048px is sufficient for the maximum on-screen logo size and
@@ -222,14 +217,14 @@ class VideoOverlayFactory private constructor(
                 context.contentResolver
                     .openInputStream(uri)
                     ?.use { input ->
-                        BitmapFactory.decodeStream(
-                            input,
-                            null,
-                            options
-                        )
+                        BitmapFactory.decodeStream(input, null, options)
                     }
-            } catch (_: Exception) {
-                null
+                    ?: throw IllegalStateException("Could not decode the selected logo image.")
+            } catch (error: Exception) {
+                throw IllegalStateException(
+                    "Logo is enabled but could not be decoded. Select the logo again.",
+                    error
+                )
             }
         }
     }
@@ -726,7 +721,9 @@ private class FrameOverlay(
             scale = safeScale,
             drawBackground = false,
             backgroundColor = Color.TRANSPARENT,
-            alpha = 190,
+            alpha = (config.watermarkOpacityPercent.coerceIn(0f, 100f) * 2.55f)
+                .toInt()
+                .coerceIn(0, 255),
             drawOutline = true
         )
     }
