@@ -57,7 +57,7 @@ data class VideoOverlayConfig(
     val outputResolution: String = "Original"
 )
 
-@OptIn(androidx.media3.common.util.UnstableApi::class)
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class VideoOverlayFactory private constructor(
     private val overlays: List<TextureOverlay>,
     private val ownedBitmaps: List<Bitmap>,
@@ -235,7 +235,7 @@ class VideoOverlayFactory private constructor(
     }
 }
 
-@OptIn(androidx.media3.common.util.UnstableApi::class)
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 private class FrameOverlay(
     private val config: VideoOverlayConfig,
     private val logoBitmap: Bitmap?,
@@ -500,7 +500,8 @@ private class FrameOverlay(
         drawBackground: Boolean = false,
         backgroundColor: Int = Color.TRANSPARENT,
         padding: Float = 0f,
-        alpha: Int = 255
+        alpha: Int = 255,
+        drawOutline: Boolean = true
     ) {
         val safeScale = scale.coerceAtLeast(0.01f)
 
@@ -531,7 +532,9 @@ private class FrameOverlay(
         layouts.outlinePaint.alpha = alpha
         layouts.fillPaint.alpha = alpha
 
-        layouts.outline.draw(canvas)
+        if (drawOutline) {
+            layouts.outline.draw(canvas)
+        }
         layouts.fill.draw(canvas)
 
         canvas.restoreToCount(saveCount)
@@ -612,7 +615,8 @@ private class FrameOverlay(
             drawBackground =
                 backgroundColor != Color.TRANSPARENT,
             backgroundColor = backgroundColor,
-            padding = padding
+            padding = padding,
+            drawOutline = config.tickerStyle == "Outline"
         )
     }
 
@@ -722,7 +726,8 @@ private class FrameOverlay(
             scale = safeScale,
             drawBackground = false,
             backgroundColor = Color.TRANSPARENT,
-            alpha = 255
+            alpha = 190,
+            drawOutline = true
         )
     }
 
