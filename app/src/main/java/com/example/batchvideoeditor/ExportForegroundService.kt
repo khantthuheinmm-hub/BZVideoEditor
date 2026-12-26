@@ -19,12 +19,14 @@ import androidx.media3.common.util.UnstableApi
 
 @androidx.annotation.OptIn(UnstableApi::class)
 class ExportForegroundService : Service() {
+    data class ExportUpdate(val status: String, val progress: Int, val exporting: Boolean)
 
     companion object {
-        data class ExportUpdate(val status: String, val progress: Int, val exporting: Boolean)
-
         @Volatile
         var latestUpdate = ExportUpdate("Select videos and configure any optional overlays.", 0, false)
+            private set
+        @Volatile
+        var hasUpdate = false
             private set
 
         const val ACTION_START = "com.example.batchvideoeditor.START_EXPORT"
@@ -721,7 +723,10 @@ class ExportForegroundService : Service() {
         exporting: Boolean
     ) {
 
-        latestUpdate = ExportUpdate(message, progress.coerceIn(0, 100), exporting)
+        val update = ExportUpdate(message, progress.coerceIn(0, 100), exporting)
+        if (latestUpdate.exporting != exporting || !exporting) EditorSessionStore.saveUpdate(this, update)
+        latestUpdate = update
+        hasUpdate = true
         val intent = Intent(
             BROADCAST_UPDATE
         ).apply {

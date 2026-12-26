@@ -57,48 +57,64 @@ class MainActivity : ComponentActivity() {
 fun EditorApp() {
     val context = LocalContext.current
     val pickerScope = rememberCoroutineScope()
+    val initialDraft = remember(context) { EditorSessionStore.loadDraft(context) }
+    val initialUpdate = remember(context) {
+        if (ExportForegroundService.hasUpdate) ExportForegroundService.latestUpdate else EditorSessionStore.loadUpdate(context)
+    }
 
-    var selectedVideos by remember { mutableStateOf<List<Uri>>(emptyList()) }
-    var logoUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedVideos by remember { mutableStateOf(initialDraft.videos.map(Uri::parse)) }
+    var logoUri by remember { mutableStateOf(initialDraft.logo?.let(Uri::parse)) }
     var logoBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
-    var logoEnabled by remember { mutableStateOf(false) }
-    var logoPosition by remember { mutableStateOf("Top right") }
-    var logoScale by remember { mutableFloatStateOf(12f) }
+    var logoEnabled by remember { mutableStateOf(initialDraft.logoEnabled) }
+    var logoPosition by remember { mutableStateOf(initialDraft.logoPosition) }
+    var logoScale by remember { mutableFloatStateOf(initialDraft.logoScale) }
 
-    var introOutroPhotoUri by remember { mutableStateOf<Uri?>(null) }
+    var introOutroPhotoUri by remember { mutableStateOf(initialDraft.photo?.let(Uri::parse)) }
     var introOutroPhotoBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var introOutroPosition by remember { mutableStateOf("Off") }
-    var introOutroDurationSeconds by remember { mutableIntStateOf(5) }
+    var introOutroPosition by remember { mutableStateOf(initialDraft.photoPosition) }
+    var introOutroDurationSeconds by remember { mutableIntStateOf(initialDraft.photoDuration) }
 
-    var tickerEnabled by remember { mutableStateOf(false) }
-    var tickerText by remember { mutableStateOf("") }
-    var tickerDirection by remember { mutableStateOf("Right to left") }
-    var tickerPosition by remember { mutableStateOf("Bottom") }
-    var tickerSpeed by remember { mutableFloatStateOf(20f) }
-    var tickerColorName by remember { mutableStateOf("White") }
-    var tickerStyle by remember { mutableStateOf("Background") }
-    var tickerRepeatCount by remember { mutableIntStateOf(0) }
-    var tickerInterval by remember { mutableIntStateOf(5) }
+    var tickerEnabled by remember { mutableStateOf(initialDraft.tickerEnabled) }
+    var tickerText by remember { mutableStateOf(initialDraft.tickerText) }
+    var tickerDirection by remember { mutableStateOf(initialDraft.tickerDirection) }
+    var tickerPosition by remember { mutableStateOf(initialDraft.tickerPosition) }
+    var tickerSpeed by remember { mutableFloatStateOf(initialDraft.tickerSpeed) }
+    var tickerColorName by remember { mutableStateOf(initialDraft.tickerColor) }
+    var tickerStyle by remember { mutableStateOf(initialDraft.tickerStyle) }
+    var tickerRepeatCount by remember { mutableIntStateOf(initialDraft.tickerRepeat) }
+    var tickerInterval by remember { mutableIntStateOf(initialDraft.tickerInterval) }
 
-    var watermarkEnabled by remember { mutableStateOf(false) }
-    var watermarkText by remember { mutableStateOf("") }
-    var watermarkSize by remember { mutableFloatStateOf(4f) }
-    var watermarkOpacity by remember { mutableFloatStateOf(75f) }
-    var watermarkMotion by remember { mutableStateOf("Bounce") }
-    var watermarkFixedPosition by remember { mutableStateOf("Bottom right") }
-    var watermarkSpeed by remember { mutableFloatStateOf(5f) }
+    var watermarkEnabled by remember { mutableStateOf(initialDraft.watermarkEnabled) }
+    var watermarkText by remember { mutableStateOf(initialDraft.watermarkText) }
+    var watermarkSize by remember { mutableFloatStateOf(initialDraft.watermarkSize) }
+    var watermarkOpacity by remember { mutableFloatStateOf(initialDraft.watermarkOpacity) }
+    var watermarkMotion by remember { mutableStateOf(initialDraft.watermarkMotion) }
+    var watermarkFixedPosition by remember { mutableStateOf(initialDraft.watermarkPosition) }
+    var watermarkSpeed by remember { mutableFloatStateOf(initialDraft.watermarkSpeed) }
 
-    var outputFrameRate by remember { mutableStateOf("Original") }
-    var outputResolution by remember { mutableStateOf("Original") }
+    var outputFrameRate by remember { mutableStateOf(initialDraft.frameRate) }
+    var outputResolution by remember { mutableStateOf(initialDraft.resolution) }
 
-    var status by remember {
-        mutableStateOf("Select videos and configure any optional overlays.")
+    var status by remember { mutableStateOf(initialUpdate.status) }
+    var isExporting by remember { mutableStateOf(initialUpdate.exporting) }
+    var exportProgress by remember { mutableFloatStateOf(initialUpdate.progress / 100f) }
+
+    val draft = EditorDraft(
+        selectedVideos.map(Uri::toString), logoUri?.toString(), logoEnabled, logoPosition, logoScale, introOutroPhotoUri?.toString(),
+        introOutroPosition, introOutroDurationSeconds, tickerEnabled, tickerText, tickerDirection,
+        tickerPosition, tickerSpeed, tickerColorName, tickerStyle, tickerRepeatCount, tickerInterval,
+        watermarkEnabled, watermarkText, watermarkSize, watermarkOpacity, watermarkMotion,
+        watermarkFixedPosition, watermarkSpeed, outputFrameRate, outputResolution
+    )
+    val latestDraft by rememberUpdatedState(draft)
+    LaunchedEffect(draft) { EditorSessionStore.saveDraft(context, draft) }
+    DisposableEffect(context) {
+        onDispose { EditorSessionStore.saveDraft(context, latestDraft) }
     }
-    var isExporting by remember { mutableStateOf(false) }
-    var exportProgress by remember { mutableFloatStateOf(0f) }
 
     val beginExport = {
+        EditorSessionStore.saveDraft(context, draft)
         startBackgroundExport(
             context = context, videos = selectedVideos,
             logoUri = logoUri, logoEnabled = logoEnabled, logoPosition = logoPosition,
@@ -134,7 +150,9 @@ fun EditorApp() {
         }
 
     LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= 33) {
+        if (Build.VERSION.SDK_INT >= 33 && !isExporting && ContextCompat.checkSelfPermission(
+                context, Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED) {
             notificationPermissionLauncher.launch(
                 Manifest.permission.POST_NOTIFICATIONS
             )
@@ -200,7 +218,7 @@ fun EditorApp() {
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
 
-        val latest = ExportForegroundService.latestUpdate
+        val latest = if (ExportForegroundService.hasUpdate) ExportForegroundService.latestUpdate else initialUpdate
         status = latest.status
         exportProgress = latest.progress / 100f
         isExporting = latest.exporting
@@ -217,7 +235,7 @@ fun EditorApp() {
     val videoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(100)
     ) { uris ->
-        if (!isExporting) {
+        if (!isExporting && uris.isNotEmpty()) {
             // Photo Picker access can be temporary. Persist grants where supported,
             // then verify that each URI can actually be opened before accepting it.
             pickerScope.launch {
@@ -282,6 +300,7 @@ fun EditorApp() {
             }
 
             logoUri = uri
+            logoEnabled = true
             status = "Logo selected."
         }
     }
