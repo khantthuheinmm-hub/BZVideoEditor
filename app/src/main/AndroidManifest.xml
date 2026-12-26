@@ -9,6 +9,8 @@
     <!-- Foreground export service -->
     <uses-permission
         android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission
+        android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <uses-permission
         android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
@@ -46,7 +48,7 @@
             android:name=".ExportForegroundService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="mediaProcessing" />
+            android:foregroundServiceType="dataSync|mediaProcessing" />
 
     </application>
 

@@ -144,21 +144,7 @@ class VideoOverlayFactory private constructor(
                 }
 
             val sourceShortSide = min(frameWidth, frameHeight)
-
-            val requestedShortSide = when (
-                config.outputResolution
-            ) {
-                "1080p" -> 1080
-                "720p" -> 720
-                else -> sourceShortSide
-            }
-
-            // Never upscale or downscale when Original is selected.
-            // 1080p/720p only reduce resolution when source is larger.
-            val targetShortSide = min(
-                sourceShortSide,
-                requestedShortSide
-            )
+            val targetShortSide = ExportSettingsMath.targetShortSide(frameWidth, frameHeight, config.outputResolution)
 
             val presentation =
                 if (targetShortSide < sourceShortSide) {

@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
@@ -21,8 +22,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -62,7 +62,7 @@ fun EditorApp() {
     var logoUri by remember { mutableStateOf<Uri?>(null) }
     var logoBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
-    var logoEnabled by remember { mutableStateOf(true) }
+    var logoEnabled by remember { mutableStateOf(false) }
     var logoPosition by remember { mutableStateOf("Top right") }
     var logoScale by remember { mutableFloatStateOf(12f) }
 
@@ -97,6 +97,32 @@ fun EditorApp() {
     }
     var isExporting by remember { mutableStateOf(false) }
     var exportProgress by remember { mutableFloatStateOf(0f) }
+
+    val beginExport = {
+        startBackgroundExport(
+            context = context, videos = selectedVideos,
+            logoUri = logoUri, logoEnabled = logoEnabled, logoPosition = logoPosition,
+            logoScale = logoScale, tickerEnabled = tickerEnabled, tickerText = tickerText,
+            tickerDirection = tickerDirection, tickerPosition = tickerPosition, tickerSpeed = tickerSpeed,
+            tickerRepeatCount = tickerRepeatCount, tickerInterval = tickerInterval,
+            tickerColor = tickerColor(tickerColorName), tickerStyle = tickerStyle,
+            watermarkEnabled = watermarkEnabled, watermarkText = watermarkText,
+            watermarkSize = watermarkSize, watermarkOpacity = watermarkOpacity,
+            watermarkMotion = watermarkMotion, watermarkFixedPosition = watermarkFixedPosition,
+            watermarkSpeed = watermarkSpeed, introOutroPhotoUri = introOutroPhotoUri,
+            introOutroPosition = introOutroPosition, introOutroDurationSeconds = introOutroDurationSeconds,
+            outputFrameRate = when (outputFrameRate) { "30 FPS" -> 30; "60 FPS" -> 60; else -> 0 },
+            outputResolution = outputResolution
+        )
+        isExporting = true
+        exportProgress = 0f
+        status = "Starting background export..."
+    }
+    val legacyStoragePermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) beginExport() else status = "Storage permission is required to save on this Android version."
+    }
 
     val notificationPermissionLauncher =
         rememberLauncherForActivityResult(
@@ -173,6 +199,11 @@ fun EditorApp() {
             filter,
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
+
+        val latest = ExportForegroundService.latestUpdate
+        status = latest.status
+        exportProgress = latest.progress / 100f
+        isExporting = latest.exporting
 
         onDispose {
             try {
@@ -298,7 +329,7 @@ fun EditorApp() {
                             shape = RoundedCornerShape(14.dp)
                         ) {
                             Icon(
-                                Icons.Default.Movie,
+                                painterResource(R.drawable.ic_movie),
                                 contentDescription = null,
                                 modifier = Modifier.padding(12.dp),
                                 tint = Color.White
@@ -351,7 +382,7 @@ fun EditorApp() {
                             modifier = Modifier.fillMaxWidth(),
                             enabled = !isExporting
                         ) {
-                            Icon(Icons.Default.Image, null)
+                                        Icon(painterResource(R.drawable.ic_image), null)
                             Spacer(Modifier.width(8.dp))
                             Text("Choose logo image")
                         }
@@ -433,7 +464,7 @@ fun EditorApp() {
                             modifier = Modifier.fillMaxWidth(),
                             enabled = !isExporting
                         ) {
-                            Icon(Icons.Default.Image, null)
+                                        Icon(painterResource(R.drawable.ic_image), null)
                             Spacer(Modifier.width(8.dp))
                             Text("Choose intro/outro photo")
                         }
@@ -702,7 +733,7 @@ fun EditorApp() {
                             modifier = Modifier.fillMaxWidth(),
                             enabled = !isExporting
                         ) {
-                            Icon(Icons.Default.VideoLibrary, null)
+                            Icon(painterResource(R.drawable.ic_video_library), null)
                             Spacer(Modifier.width(8.dp))
                             Text("Select videos")
                         }
@@ -807,50 +838,26 @@ fun EditorApp() {
                                         watermarkEnabled && watermarkText.isBlank() ->
                                             status = "Enter watermark text."
 
+                                        logoEnabled && logoUri == null ->
+                                            status = "Select a logo image first."
+
+                                        introOutroPosition != "Off" && introOutroPhotoUri == null ->
+                                            status = "Select an intro/outro image first."
+
+                                        Build.VERSION.SDK_INT <= 28 && ContextCompat.checkSelfPermission(
+                                            context, Manifest.permission.WRITE_EXTERNAL_STORAGE
+                                        ) != PackageManager.PERMISSION_GRANTED ->
+                                            legacyStoragePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+
                                         else -> {
-                                            startBackgroundExport(
-                                                context = context,
-                                                videos = selectedVideos,
-                                                logoUri = logoUri,
-                                                logoEnabled = logoEnabled,
-                                                logoPosition = logoPosition,
-                                                logoScale = logoScale,
-                                                tickerEnabled = tickerEnabled,
-                                                tickerText = tickerText,
-                                                tickerDirection = tickerDirection,
-                                                tickerPosition = tickerPosition,
-                                                tickerSpeed = tickerSpeed,
-                                                tickerRepeatCount = tickerRepeatCount,
-                                                tickerInterval = tickerInterval,
-                                                tickerColor = tickerColor(tickerColorName),
-                                                tickerStyle = tickerStyle,
-                                                watermarkEnabled = watermarkEnabled,
-                                                watermarkText = watermarkText,
-                                                watermarkSize = watermarkSize,
-                                                watermarkOpacity = watermarkOpacity,
-                                                watermarkMotion = watermarkMotion,
-                                                watermarkFixedPosition = watermarkFixedPosition,
-                                                watermarkSpeed = watermarkSpeed,
-                                                introOutroPhotoUri = introOutroPhotoUri,
-                                                introOutroPosition = introOutroPosition,
-                                                introOutroDurationSeconds = introOutroDurationSeconds,
-                                                outputFrameRate = when (outputFrameRate) {
-                                                    "30 FPS" -> 30
-                                                    "60 FPS" -> 60
-                                                    else -> 0
-                                                },
-                                                outputResolution = outputResolution
-                                            )
-                                            isExporting = true
-                                            exportProgress = 0f
-                                            status = "Starting background export..."
+                                            beginExport()
                                         }
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                                 enabled = selectedVideos.isNotEmpty() && !isExporting
                             ) {
-                                Icon(Icons.Default.AutoAwesome, null)
+                                Icon(painterResource(R.drawable.ic_sparkles), null)
                                 Spacer(Modifier.width(8.dp))
                                 Text("Start batch export")
                             }
