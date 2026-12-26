@@ -32,11 +32,14 @@ import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -73,6 +76,8 @@ class BatchExportManager(
     private var activeOverlayFactory: VideoOverlayFactory? = null
     private var progressJob: Job? = null
     private var nextVideoJob: Job? = null
+    private var preparationJob: Job? = null
+    private var saveJob: Job? = null
 
     private var sources: List<Uri> = emptyList()
     private var currentIndex = 0
@@ -106,6 +111,10 @@ class BatchExportManager(
     fun cancel() {
         if (finished) return
         cancelled = true
+        preparationJob?.cancel()
+        preparationJob = null
+        saveJob?.cancel()
+        saveJob = null
         nextVideoJob?.cancel()
         nextVideoJob = null
         progressJob?.cancel()
@@ -230,15 +239,7 @@ class BatchExportManager(
 
         val sourceShortSide = min(safeWidth, safeHeight)
 
-        val requestedShortSide = when (overlayConfig.outputResolution) {
-            "1080p" -> 1080
-            "720p" -> 720
-            else -> sourceShortSide
-        }
-
-        // Match VideoOverlayFactory resolution behavior.
-        // Never upscale the source video.
-        val outputShortSide = min(sourceShortSide, requestedShortSide)
+        val outputShortSide = ExportSettingsMath.targetShortSide(safeWidth, safeHeight, overlayConfig.outputResolution)
         val scale = outputShortSide.toDouble() / sourceShortSide.toDouble()
         val outputWidth = (safeWidth * scale).toLong().coerceAtLeast(1L)
         val outputHeight = (safeHeight * scale).toLong().coerceAtLeast(1L)
@@ -404,12 +405,7 @@ class BatchExportManager(
     }
 
     private fun batchProgress(index: Int, videoPercent: Int): Int {
-        if (sources.isEmpty()) return 0
-        val completedBefore = (index - 1).coerceAtLeast(0)
-        val fraction = (videoPercent.coerceIn(0, 100) / 100.0)
-        return (((completedBefore + fraction) / sources.size) * 100.0)
-            .toInt()
-            .coerceIn(0, 99)
+        return ExportSettingsMath.batchProgress(index, sources.size, videoPercent)
     }
 
     /**
@@ -436,12 +432,7 @@ class BatchExportManager(
 
         val durationMs = getVideoTrackDurationMs(videoUri)
         val sourceShortSide = min(sourceWidth, sourceHeight).coerceAtLeast(1)
-        val requestedShortSide = when (overlayConfig.outputResolution) {
-            "1080p" -> 1080
-            "720p" -> 720
-            else -> sourceShortSide
-        }
-        val outputShortSide = min(sourceShortSide, requestedShortSide)
+        val outputShortSide = ExportSettingsMath.targetShortSide(sourceWidth, sourceHeight, overlayConfig.outputResolution)
         val scale = outputShortSide.toDouble() / sourceShortSide.toDouble()
         val outputWidth = (sourceWidth * scale).toLong().coerceAtLeast(1L)
         val outputHeight = (sourceHeight * scale).toLong().coerceAtLeast(1L)
@@ -538,7 +529,7 @@ class BatchExportManager(
                 activeOverlayFactory = null
                 cleanupNormalizedPhoto()
 
-                scope.launch {
+                saveJob = scope.launch {
                     try {
                         val saved = withContext(Dispatchers.IO) {
                             saveToGallery(output, index)
@@ -621,111 +612,124 @@ class BatchExportManager(
             }
         }
 
-        try {
-            // Read source metadata and estimate temporary + final output storage
-            // before allocating MediaCodec resources.
-            val (videoWidth, videoHeight) = getVideoDimensions(source)
-            val sourceFrameRate = getSourceFrameRate(source)
-            validateSourceAndStorage(source, videoWidth, videoHeight, sourceFrameRate)
-
-            activeOverlayFactory = VideoOverlayFactory.create(
-                context = appContext,
-                config = overlayConfig,
-                videoWidth = videoWidth,
-                videoHeight = videoHeight
-            )
-
-            val editedBuilder = EditedMediaItem.Builder(createSynchronizedMediaItem(source))
-            val overlayFactory = activeOverlayFactory
-                ?: throw IllegalStateException("Could not initialize video effects.")
-
-            if (overlayFactory.hasVideoEffects()) {
-                editedBuilder.setEffects(overlayFactory.asMedia3Effects())
-            }
-
-            if (selectedFrameRate > 0) editedBuilder.setFrameRate(selectedFrameRate)
-            val editedItem = editedBuilder.build()
-
-            val encoderFactory = createHighQualityEncoderFactory(
-                sourceWidth = videoWidth,
-                sourceHeight = videoHeight,
-                sourceFrameRate = sourceFrameRate
-            )
-
-            val newTransformer = Transformer.Builder(appContext)
-                .setAssetLoaderFactory(createDecoderAssetLoaderFactory(useSoftwareDecoder))
-                .setEncoderFactory(encoderFactory)
-                .addListener(listener)
-                .build()
-
-            transformer = newTransformer
-
-            val photoUri = overlayConfig.introOutroPhotoUri
-            val photoPosition = overlayConfig.introOutroPosition
-            val useIntroOutro = photoUri != null && photoPosition != "Off"
-
-            if (!useIntroOutro) {
-                newTransformer.start(editedItem, output.absolutePath)
-            } else {
-                val durationMs =
-                    overlayConfig.introOutroDurationSeconds.coerceIn(1, 15) * 1000L
-                val matchedPhoto = createResolutionMatchedPhoto(
-                    targetWidth = videoWidth,
-                    targetHeight = videoHeight,
-                    photoUri = photoUri!!,
-                    index = index
-                )
-                normalizedPhotoFile = matchedPhoto
-                val sequenceItems = mutableListOf<EditedMediaItem>()
-
-                if (photoPosition == "Start" || photoPosition == "Both") {
-                    sequenceItems.add(createIntroOutroPhotoItem(matchedPhoto, durationMs))
-                }
-                sequenceItems.add(editedItem)
-                if (photoPosition == "End" || photoPosition == "Both") {
-                    sequenceItems.add(createIntroOutroPhotoItem(matchedPhoto, durationMs))
-                }
-
-                val sequence = EditedMediaItemSequence.withAudioAndVideoFrom(sequenceItems)
-                val composition = Composition.Builder(sequence).build()
-                newTransformer.start(composition, output.absolutePath)
-            }
-
-            watchProgress(newTransformer, index)
-        } catch (error: Exception) {
-            // Prevent a late listener callback from counting this same failure twice.
-            terminalCallbackReceived = true
-            Log.e("BZVideoExport", "Could not start export for video $index", error)
-            progressJob?.cancel()
-            progressJob = null
-
-            val failedTransformer = transformer
-            transformer = null
+        preparationJob = scope.launch {
+            var preparedPhoto: File? = null
             try {
-                failedTransformer?.cancel()
-            } catch (cancelError: Exception) {
-                Log.w("BZVideoExport", "Could not cancel failed Transformer.", cancelError)
-            }
+                // Read source metadata and estimate temporary + final output storage
+                // before allocating MediaCodec resources.
+                val (videoWidth, videoHeight, sourceFrameRate) = withContext(Dispatchers.IO) {
+                    val (width, height) = getVideoDimensions(source)
+                    val fps = getSourceFrameRate(source)
+                    validateSourceAndStorage(source, width, height, fps)
+                    Triple(width, height, fps)
+                }
 
-            activeOverlayFactory?.close()
-            activeOverlayFactory = null
-            cleanupNormalizedPhoto()
-            output.delete()
-            if (currentOutput == output) currentOutput = null
-
-            if (!useSoftwareDecoder && isRetryableDecoderFailure(error)) {
-                Log.w(
-                    "BZVideoExport",
-                    "Default decoder setup failed for video $index; retrying once with software decoding.",
-                    error
+                activeOverlayFactory = VideoOverlayFactory.create(
+                    context = appContext,
+                    config = overlayConfig,
+                    videoWidth = videoWidth,
+                    videoHeight = videoHeight
                 )
-                scheduleSoftwareRetry()
-                return
-            }
 
-            failedCount++
-            callback.onVideoFailed(index, sources.size, describeError(error))
-            scheduleNextVideo()
+                val editedBuilder = EditedMediaItem.Builder(createSynchronizedMediaItem(source))
+                val overlayFactory = activeOverlayFactory
+                    ?: throw IllegalStateException("Could not initialize video effects.")
+
+                if (overlayFactory.hasVideoEffects()) {
+                    editedBuilder.setEffects(overlayFactory.asMedia3Effects())
+                }
+
+                if (selectedFrameRate > 0) editedBuilder.setFrameRate(selectedFrameRate)
+                val editedItem = editedBuilder.build()
+
+                val encoderFactory = createHighQualityEncoderFactory(
+                    sourceWidth = videoWidth,
+                    sourceHeight = videoHeight,
+                    sourceFrameRate = sourceFrameRate
+                )
+
+                val newTransformer = Transformer.Builder(appContext)
+                    .setAssetLoaderFactory(createDecoderAssetLoaderFactory(useSoftwareDecoder))
+                    .setEncoderFactory(encoderFactory)
+                    .addListener(listener)
+                    .build()
+
+                transformer = newTransformer
+
+                val photoUri = overlayConfig.introOutroPhotoUri
+                val photoPosition = overlayConfig.introOutroPosition
+                val useIntroOutro = photoUri != null && photoPosition != "Off"
+
+                if (!useIntroOutro) {
+                    newTransformer.start(editedItem, output.absolutePath)
+                } else {
+                    val durationMs =
+                        overlayConfig.introOutroDurationSeconds.coerceIn(1, 15) * 1000L
+                    val matchedPhoto = withContext(Dispatchers.IO) {
+                        createResolutionMatchedPhoto(
+                            targetWidth = videoWidth,
+                            targetHeight = videoHeight,
+                            photoUri = photoUri!!,
+                            index = index
+                        ).also { preparedPhoto = it }
+                    }
+                    normalizedPhotoFile = matchedPhoto
+                    preparedPhoto = null
+                    val sequenceItems = mutableListOf<EditedMediaItem>()
+
+                    if (photoPosition == "Start" || photoPosition == "Both") {
+                        sequenceItems.add(createIntroOutroPhotoItem(matchedPhoto, durationMs))
+                    }
+                    sequenceItems.add(editedItem)
+                    if (photoPosition == "End" || photoPosition == "Both") {
+                        sequenceItems.add(createIntroOutroPhotoItem(matchedPhoto, durationMs))
+                    }
+
+                    val sequence = EditedMediaItemSequence.withAudioAndVideoFrom(sequenceItems)
+                    val composition = Composition.Builder(sequence).build()
+                    newTransformer.start(composition, output.absolutePath)
+                }
+
+                watchProgress(newTransformer, index)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                // Prevent a late listener callback from counting this same failure twice.
+                terminalCallbackReceived = true
+                Log.e("BZVideoExport", "Could not start export for video $index", error)
+                progressJob?.cancel()
+                progressJob = null
+
+                val failedTransformer = transformer
+                transformer = null
+                try {
+                    failedTransformer?.cancel()
+                } catch (cancelError: Exception) {
+                    Log.w("BZVideoExport", "Could not cancel failed Transformer.", cancelError)
+                }
+
+                activeOverlayFactory?.close()
+                activeOverlayFactory = null
+                cleanupNormalizedPhoto()
+                output.delete()
+                if (currentOutput == output) currentOutput = null
+
+                if (!useSoftwareDecoder && isRetryableDecoderFailure(error)) {
+                    Log.w(
+                        "BZVideoExport",
+                        "Default decoder setup failed for video $index; retrying once with software decoding.",
+                        error
+                    )
+                    scheduleSoftwareRetry()
+                    return@launch
+                }
+
+                failedCount++
+                callback.onVideoFailed(index, sources.size, describeError(error))
+                scheduleNextVideo()
+            } finally {
+                preparedPhoto?.delete()
+            }
         }
     }
 
@@ -752,7 +756,8 @@ class BatchExportManager(
         }
     }
 
-    private fun saveToGallery(file: File, index: Int): Uri {
+    private suspend fun saveToGallery(file: File, index: Int): Uri {
+        currentCoroutineContext().ensureActive()
         if (!file.exists() || file.length() <= 0L) {
             throw IllegalStateException("Exported file is empty.")
         }
@@ -760,6 +765,13 @@ class BatchExportManager(
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val uniqueName =
             "BZVideo_${stamp}_${index}_${UUID.randomUUID().toString().take(8)}.mp4"
+
+        val legacyDestination = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            @Suppress("DEPRECATION")
+            val folder = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "BZVideoEditor")
+            check(folder.mkdirs() || folder.isDirectory) { "Could not create the Gallery folder." }
+            File(folder, uniqueName)
+        } else null
 
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, uniqueName)
@@ -770,6 +782,9 @@ class BatchExportManager(
                     Environment.DIRECTORY_MOVIES + "/BZVideoEditor"
                 )
                 put(MediaStore.Video.Media.IS_PENDING, 1)
+            } else if (legacyDestination != null) {
+                @Suppress("DEPRECATION")
+                put(MediaStore.Video.Media.DATA, legacyDestination.absolutePath)
             }
         }
 
@@ -791,6 +806,7 @@ class BatchExportManager(
                 FileInputStream(file).use { input ->
                     val buffer = ByteArray(1024 * 1024)
                     while (true) {
+                        currentCoroutineContext().ensureActive()
                         val count = input.read(buffer)
                         if (count < 0) break
                         outputStream.write(buffer, 0, count)
@@ -806,6 +822,7 @@ class BatchExportManager(
                 )
             }
 
+            currentCoroutineContext().ensureActive()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val completedValues = ContentValues().apply {
                     put(MediaStore.Video.Media.IS_PENDING, 0)
@@ -867,6 +884,8 @@ class BatchExportManager(
         finished = true
         nextVideoJob?.cancel()
         nextVideoJob = null
+        preparationJob?.cancel()
+        preparationJob = null
         progressJob?.cancel()
         progressJob = null
         transformer = null
@@ -889,6 +908,10 @@ class BatchExportManager(
         }
         nextVideoJob?.cancel()
         nextVideoJob = null
+        preparationJob?.cancel()
+        preparationJob = null
+        saveJob?.cancel()
+        saveJob = null
         progressJob?.cancel()
         progressJob = null
         activeOverlayFactory?.close()

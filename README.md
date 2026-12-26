@@ -1,33 +1,24 @@
-# Batch Video Editor — Android starter project
+# BZ Video Logo Editor
 
-Professional Dark UI starter for an Android batch video overlay editor.
+Android app for batch exporting videos with logos, scrolling text, moving or fixed watermarks, and optional photo intros and outros. Processing runs locally using Media3 Transformer.
 
-## Current starter scope
-- Kotlin + Jetpack Compose dark interface
-- Logo image selection
-- Logo placement and relative size controls
-- Scrolling text settings
-- Moving/fixed watermark settings
-- Multi-select video picker capped at 100 selections
-- Android system document picker; no broad storage permission requested
-- Media3 Transformer dependencies included for the next implementation stage
+## Use
 
-## Important status
-This is a source project scaffold, **not a finished APK**. The export button currently validates selection and displays a status message. It does not yet render overlays or export edited videos. The next engineering stage must implement Media3 `OverlayEffect` / `TextureOverlay` rendering, timed ticker/watermark motion, sequential batch processing, progress reporting, cancellation, and export destination handling.
+1. Select videos with the Android photo picker.
+2. Configure the optional overlays and output resolution or frame rate.
+3. Start batch export. The foreground service continues when the app is in the background. Open its notification to return to the editor or cancel the batch.
+4. Completed videos appear in `Movies/BZVideoEditor`. Source videos are unchanged.
 
-## Open in Android Studio
-1. Open the `BatchVideoEditor` folder in Android Studio.
-2. Use JDK 17.
-3. Allow Gradle sync.
-4. Connect an Android device or start an emulator.
-5. Run the `app` configuration.
+Notification permission is optional on Android 13 and later. On Android 9 and earlier, saving to the shared gallery requires storage permission. Device codec support and available storage can affect exports. Individual failures are reported while the remaining batch continues. Android may stop long-running work when its foreground-service time limit is reached.
 
-## Technical notes
-- Minimum Android version: Android 6.0 (API 23), matching Media3 Transformer compatibility.
-- The system picker grants access only to user-selected media. The app does not request broad storage access.
-- Media3 Transformer is included as the intended local video export engine.
-- Build configuration versions may need updating to match the Android Studio/Gradle installation.
+## Build and test
 
-## Official references
-- Media3 editing guide: https://developer.android.com/media/implement/editing-app
-- Storage Access Framework: https://developer.android.com/training/data-storage/shared/documents-files
+Use JDK 17 and the Android SDK with platform 36 and build tools 35.0.0. Set `ANDROID_HOME` or configure `sdk.dir` in an untracked `local.properties` file.
+
+```sh
+./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
+```
+
+On Windows use `gradlew.bat` instead. The debug APK is written to `app/build/outputs/apk/debug/`. The GitHub Actions workflow also builds an APK artifact.
+
+The minimum supported Android version is API 23. Actual encoding speed depends on the device, input and selected effects. Media3 uses available device codecs and the exporter retries eligible decoder failures with software decoding.

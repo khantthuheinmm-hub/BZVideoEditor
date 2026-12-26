@@ -5,6 +5,8 @@ on:
   push:
     branches:
       - main
+      - 'fix/**'
+  pull_request:
 
 permissions:
   contents: read
@@ -30,17 +32,14 @@ jobs:
           java-version: '17'
           cache: gradle
 
-      # The repository does not include Gradle wrapper files.
-      - name: Setup Gradle 8.11.1
+      - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.11.1'
 
       - name: Run unit tests
-        run: gradle --no-daemon :app:testDebugUnitTest
+        run: ./gradlew --no-daemon :app:testDebugUnitTest
 
       - name: Build Debug APK
-        run: gradle --no-daemon :app:assembleDebug
+        run: ./gradlew --no-daemon :app:assembleDebug
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
@@ -53,7 +52,7 @@ jobs:
       # Keep lint strict. It runs after APK upload so the artifact remains
       # available even if a future lint regression makes this job fail.
       - name: Run Android lint
-        run: gradle --no-daemon :app:lintDebug
+        run: ./gradlew --no-daemon :app:lintDebug
 
       - name: Upload lint report
         if: always()
